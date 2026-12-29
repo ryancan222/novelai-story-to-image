@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.13
+// @version      0.7.14
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.13';
+  const VERSION = '0.7.14';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -534,7 +534,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
         looks: looks.tags,
         weights: looks.weights,
         clothes: readTagLine(line('Clothes')).tags,
-        outfits: [...block.matchAll(/^Outfit:[ \t]*(.+)$/gim)].map((found) => readTagLine(found[1]).tags),
+        outfits: [...block.matchAll(/^Outfit[ \t]*(?:\([^)\n]*\))?:[ \t]*(.+)$/gim)].map((found) => readTagLine(found[1]).tags),
+        outfitNames: [...block.matchAll(/^Outfit[ \t]*(?:\(([^)\n]*)\))?:[ \t]*.+$/gim)].map((found) => (found[1] || '').trim()),
         avoid: [...new Set([...avoid.tags, ...avoid.avoid, ...looks.avoid])].filter((tag) => !looks.tags.includes(tag)),
         notes: line('Notes').replace(/[|{}[\]]|::/g, ' ').replace(/\s+/g, ' ').replace(/[\s.]+$/, '').slice(0, 400),
       }] : [];
@@ -553,8 +554,9 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     return people;
   };
   const describe = (person) => {
-    const { looks, clothes } = person.set || { looks: [], clothes: [] };
-    return [person.look, looks.length && `Fixed look tags: ${looks.join(', ')}`, clothes.length && `Everyday clothes, for ordinary days only: ${clothes.join(', ')}`].filter(Boolean).join('; ');
+    const { looks, clothes, outfits = [], outfitNames = [] } = person.set || { looks: [], clothes: [] };
+    return [person.look, looks.length && `Fixed look tags: ${looks.join(', ')}`, clothes.length && `Everyday clothes, for ordinary days only: ${clothes.join(', ')}`,
+      ...outfits.map((tags, i) => `Set outfit${outfitNames[i] ? ` (${outfitNames[i]})` : ''}: ${tags.join(', ')}`)].filter(Boolean).join('; ');
   };
 
   // NovelAI's key rules: whole words in any case, /slashes/ for a pattern, & for both.
@@ -1043,6 +1045,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   shotRow.append(shotBox, shotButton);
   const shotWhy = make('div', '');
   const cropNote = make('div', '');
+  const lookCheck = make('div', 'font-size:14px;line-height:1.4;');
   const viewRow = make('div', 'display:flex;');
   const viewButtons = [['pov', 'My view'], ['out', 'Camera shot'], ['with', 'Both of us']].map(([view, text], i) => {
     const el = make('button', '', text);
@@ -1051,7 +1054,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     return { el, view, corners: ['10px 0 0 10px', '0', '0 10px 10px 0'][i] };
   });
   const memory = make('div', 'white-space:pre-wrap;');
-  draftBox.append(groups, section('camera', 'Camera', true, viewRow, shotRow, shotWhy, cropNote), section('summary', 'Summary', false, summaryBox), section('notes', 'What it took from the story', false, memory),
+  draftBox.append(lookCheck, groups, section('camera', 'Camera', true, viewRow, shotRow, shotWhy, cropNote), section('summary', 'Summary', false, summaryBox), section('notes', 'What it took from the story', false, memory),
     section('strength', 'Keep out and emphasis', false, make('div', '', 'Keep out of the picture'), keepOutBox, pushLabel));
   const sendButton = make('button', `${BUTTON}flex:1;font-size:18px;padding:16px;`, 'Send to image page');
   const storyButton = make('button', BUTTON + DARK, 'Send story text');
@@ -1165,9 +1168,9 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   };
   const avoidFor = (person) => {
     const { avoid = [] } = (castMember(person.name) || {}).set || {};
-    if (person.shadow || !avoid.length) return [];
+    if (person.shadow) return [];
     const away = facesAway(person);
-    return avoid.filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
+    return [...new Set([...avoid, ...oppositesOf(person.tags)])].filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
   };
   const personText = (someone, withKind) => {
     const person = decent(someone);
@@ -1304,11 +1307,22 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     }));
     return { base: baseText(''), people };
   };
+  // Says so when the lorebook asks for something that can't work, instead of leaving him to spot it in a picture.
+  const lorebookCheck = () => {
+    const list = loadTagList();
+    return draft.people.map((person) => {
+      const { looks = [], clothes = [], outfits = [], avoid = [] } = (castMember(person.name) || {}).set || {};
+      const unknown = [...new Set([...looks, ...clothes, ...outfits.flat(), ...avoid])].filter((tag) => !list.exact(tag) && !PEOPLE.test(tag));
+      return unknown.length ? `${person.name}'s Image tags have words that aren't tags, so NovelAI may ignore them: ${unknown.map((tag) => { const near = splitGarment(tag, list).tags.filter((other) => other !== tag).join(', ') || list.nearest(tag); return near ? `${tag} (try ${near})` : tag; }).join('; ')}.` : '';
+    }).filter(Boolean).join(' ');
+  };
   const showSize = () => {
     const shots = draft ? shotOptions() : [];
     const never = draft ? everyTag().filter((tag) => shots.every((shot, i) => cutOff(i, tag))) : [];
     const some = draft ? everyTag().filter((tag) => hiddenSomewhere(tag) && !never.includes(tag)) : [];
     const quiet = draft ? draft.people.flatMap((person) => [...wornBy(person).filter(quietGarment), ...looksOf(person).filter(outOfShot)]) : [];
+    lookCheck.textContent = draft ? lorebookCheck() : '';
+    show(lookCheck, lookCheck.textContent ? 'block' : 'none');
     const kept = draft ? draft.people.map((person) => [person.name, avoidFor(person)]).filter(([, tags]) => tags.length) : [];
     cropNote.textContent = [...kept.map(([name, tags]) => `Kept out of ${name}'s box: ${tags.join(', ')}.`), quiet.length && `Turned right down, as the shot can't show them: ${quiet.join(', ')}.`, never.length && `Out of frame, so left out: ${never.join(', ')}.`, some.length && `Only in the shots that show it: ${some.join(', ')}.`].filter(Boolean).join(' ');
     folds.camera.hint(field(shotBox).replace(/\|\|/g, ''));
@@ -1522,6 +1536,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         rules.push(`Decide how the moment is best seen, and add one more line just before the Character lines: View: pov, View: camera or View: together. Ask what somebody would need to see to understand the moment. Use pov when ${me}'s own eyes show it best: someone is facing ${me} and talking to them, looking at them, reaching for them or handing them something. ${pov} Use together when the moment is between ${me} and someone else, and ${me}'s own eyes would show it badly because it takes both bodies to make sense of it: a hug, a dance, leaning on or holding on to each other, walking arm in arm, carrying, helping someone up, side by side at the same task, a struggle. ${together} Use camera when someone is busy with something else, turned away, moving about or across the room, or when the place or the action matters most. ${camera}${lastView ? ` The last picture was ${{ pov: 'pov', with: 'together' }[lastView] || 'camera'}. Only if two would suit equally well, pick one that's different.` : ''}`);
       } else rules.push(view === 'pov' ? pov : camera);
     }
+    if (cast.some((person) => person.on && person.set && (person.set.outfits || []).length)) rules.push('Some people have a Set outfit. When what they are wearing in the story is that outfit, even if the story only mentions part of it or words it differently, copy every tag of the Set outfit onto their Outfit line, then add or take off only what the story says is different. When they are dressed for something else, leave the Set outfit out.');
     if (myWords().length) rules.push(`Never use any of these, in any line: ${myWords().join(', ')}.`);
     if (framing() !== 'off') rules.push('Leave camera angle and framing tags out of the Tags, Summary and Character lines, because they are chosen separately.');
     if (framing() === 'scene') {
@@ -1926,55 +1941,97 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const COVERS = /\b(?:coat|cardigan|sweater|jumper|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|swimsuit|sportswear|jacket|towel|blanket|sheet)s?$/;
   // Outer layers and scuffs only, for anyone who isn't clearly grown up.
   const MILD = /\b(?:coat|jacket|scarf|hat|gloves?|sleeves?|shoes?|boots?|footwear|socks?|barefoot|dirty|muddy|stained|rumpled|wrinkled)\b/;
-  // The image model knows a turtleneck dress and a ribbed dress, not a ribbed red polo-neck dress, so
-  // knitwear described the British way is split into tags it does know.
-  const KNIT = /\b(?:(?:polo|roll|turtle)[ -]?neck(?:ed)?|ribbed|(?:cable[ -]|chunky[ -])?knit(?:ted)?|jumper|sweater|wool(?:len|ly)?)\b/i;
-  const knitTags = (tags) => {
+  // The image model knows tags, not descriptions. "Ribbed red polo-neck dress" means nothing to it, while
+  // red dress, ribbed dress and turtleneck dress do. So any garment in plain English is matched against
+  // the built-in tag list one word at a time.
+  const SAME_AS = [
+    [/\b(?:polo|roll|turtle)[ -]?neck(?:ed)?\b(?! shirt)/g, 'turtleneck'], [/\b(?:jumper|pullover)\b/g, 'sweater'], [/\b(?:trousers|slacks|chinos)\b/g, 'pants'],
+    [/\btrainers\b/g, 'sneakers'], [/\btights\b/g, 'pantyhose'], [/\bwaistcoat\b/g, 'vest'], [/\bdressing gown\b/g, 'bathrobe'], [/\bknit(?:ted)?\b(?! (?:hat|cap))/g, 'ribbed'],
+    [/\bfloor-length\b/g, 'long'], [/\b(?:strapped|strappy) dress\b/g, 'spaghetti strap dress'], [/\bspectacles\b/g, 'glasses'],
+  ];
+  const HEAD = /(?:coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|dress|gown|robe|kimono|skirt|pants|jeans|shorts|uniform|swimsuit|bikini|boots|shoes|heels|sandals|sneakers|gloves|scarf|hat|cap|necktie|bowtie|belt|cloak|cape|pantyhose|thighhighs|socks|earrings|necklace)$/;
+  const PASSING = /^(?:wet|dirty|muddy|stained|bloody|bloodstained|torn|ripped|open|unbuttoned|unzipped|wrinkled|rumpled|old|new|own|other|same|adjusting|holding|lifted|removed|undone)$/;
+  const plainWords = (tag) => COLOURS.reduce((text, [from, to]) => text.replace(from, to), SAME_AS.reduce((text, [from, to]) => text.replace(from, to), tag.toLowerCase()));
+  const splitGarment = (tag, list) => {
+    const known = list.exact(tag);
+    if (known || !HEAD.test(plainWords(tag)) || namesSomeone(tag)) return { tags: [known || tag], left: [] };
+    const words = plainWords(tag).split(' ');
+    const head = words.pop();
+    if (list.exact([...words, head].join(' '))) return { tags: [list.exact([...words, head].join(' '))], left: [] };
+    const found = [];
+    const left = [];
+    for (let i = 0; i < words.length; i += 1) {
+      const pair = i + 1 < words.length && !PASSING.test(words[i]) && list.exact(`${words[i]} ${words[i + 1]} ${head}`);
+      const one = pair || list.exact(`${words[i]} ${head}`);
+      if (one) { found.push(one); if (pair) i += 1; } else left.push(words[i]);
+    }
+    return { tags: found.length ? found : [tag], left: found.length ? left : [] };
+  };
+  const KNITTED = /^(?:ribbed|turtleneck) dress$/;
+  const plainOutfit = (tags) => {
+    const list = loadTagList();
     const out = tags.flatMap((tag) => {
-      const plain = tag.toLowerCase().replace(/\b(?:polo|roll|turtle)[ -]?neck(?:ed)?\b(?! shirt)/g, 'turtleneck').replace(/\b(?:jumper|pullover)\b/g, 'sweater');
-      const head = (plain.match(/\b(dress|sweater)$/) || (/\bturtleneck$/.test(plain) ? ['', 'sweater'] : []))[1];
-      if (!head || !KNIT.test(tag) || plain === 'ribbed dress' || plain === 'turtleneck dress') return [tag];
-      const colour = (COLOURS.reduce((text, [from, to]) => text.replace(from, to), plain).match(/\b(?:black|white|grey|blue|red|green|brown|yellow|pink|purple|orange|beige)\b/) || [])[0];
-      const parts = ['turtleneck', 'ribbed', 'sleeveless', 'short', 'long'].filter((word) => new RegExp(`\\b${word}\\b(?!-)`).test(plain) && !(head === 'sweater' && /short|long/.test(word)));
-      const cut = [...parts.map((word) => `${word} ${head}`), ...(head === 'dress' ? ['sweater dress'] : [])];
-      return colour ? [`${colour} ${head}`, ...cut] : cut.length ? cut : [head];
+      const { tags: found, left } = splitGarment(tag, list);
+      // A word with no tag of its own still means something in plain English.
+      const rest = left.filter((word) => !/^(?:a|an|the|with|and|in|of|very|rather)$/.test(word));
+      return rest.length ? [...found, `${rest.join(' ')} ${plainWords(tag).split(' ').pop()}`] : found;
     });
-    if (out.includes('turtleneck dress') && !out.some((tag) => /\b(?:silk|satin|latex|leather|lace|velvet)\b/.test(tag))) out.push('sweater dress');
+    if (out.some((tag) => KNITTED.test(tag)) && !out.some((tag) => /\b(?:silk|satin|latex|leather|lace|velvet)\b/.test(tag))) out.push('sweater dress');
     return [...new Set(out)];
   };
-  // "Red dress" alone loses the knit, so the story's own words for that same dress fill it in.
-  const withKnit = (tags, name) => {
-    const out = knitTags(tags);
+  // "Red dress" alone loses the cut, so the story's own words for that same garment fill it in.
+  const COLOUR_WORD = /^(?:black|white|grey|blue|red|green|brown|yellow|pink|purple|orange|beige)$/;
+  const fromStory = (tags, name) => {
+    const list = loadTagList();
+    const out = plainOutfit(tags);
     const mine = isMe(name);
-    const theirs = storyNow().split('\n').filter((line) => /^\s*~/.test(line) === mine).join('\n');
-    for (const tag of out) {
-      const [, colour, head] = tag.match(/^(\w+) (dress|sweater)$/) || [];
-      if (!head || !COLOUR_WORD.test(colour) || out.some((other) => other !== tag && other.endsWith(` ${head}`))) continue;
-      const said = [...theirs.matchAll(new RegExp(`((?:[a-z-]+,? ){0,5})${head === 'dress' ? 'dress' : '(?:sweater|jumper|pullover|polo[ -]neck|turtleneck)'}\\b`, 'gi'))].map((found) => found[0])
-        .filter((words) => new RegExp(`\\b${colour}\\b`, 'i').test(words) && KNIT.test(words)).pop();
-      if (!said) continue;
-      const own = said.toLowerCase().replace(/,/g, '').split(/\b(?:a|an|the|my|her|his|and|in|with)\b/).pop().trim();
-      if (own.includes(colour)) return [...new Set([...out, ...knitTags([own]).filter((other) => other.endsWith(` ${head}`))])];
+    const lines = storyNow().split('\n').filter((line) => /^\s*~/.test(line) === mine).map((line) => plainWords(line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ')));
+    for (const tag of [...out]) {
+      const [, colour, head] = tag.match(/^(\w+) (\w+)$/) || [];
+      if (!head || !COLOUR_WORD.test(colour) || !BODY.test(head) || out.some((other) => other !== tag && other.endsWith(` ${head}`))) continue;
+      const said = lines.flatMap((line) => [...line.matchAll(new RegExp(`((?:[a-z-]+,? ){1,5})${head}\\b`, 'g'))].map((found) => found[1].replace(/,/g, '').split(/\b(?:a|an|the|my|her|his|your|and|in|with|of|this|that)\b/).pop().trim().split(' ')))
+        .filter((words) => words.length > 1 && words.includes(colour)).pop();
+      if (said) out.push(...splitGarment([...said.filter((word) => !PASSING.test(word)), head].join(' '), list).tags.filter((other) => !out.includes(other) && other.endsWith(` ${head}`)));
     }
-    return out;
+    return plainOutfit(out);
   };
+  // ---- Opposites ----
+  // NovelAI tends to draw the usual version of a thing: sleeves on knitwear, silver on earrings. So when
+  // somebody has one of these, the others in its row are kept out of their box.
+  const OPPOSITES = [
+    [[/^(?:sleeveless|strapless)\b|^bare arms$/, 'sleeveless'], [/^(?:short sleeves|t-shirt)$/, 'short sleeves'], [/^(?:long sleeves|sleeves past \w+)$/, 'long sleeves']],
+    [[/^turtleneck\b|\bturtleneck$/, 'turtleneck'], [/^collared\b/, 'collared dress'], [/^halter/, 'halterneck'], [/^off[ -]shoulder\b/, 'off shoulder'], [/^plunging neckline$/, 'plunging neckline']],
+    [[/^(?:short dress|minidress|sweater dress)$/, 'short dress'], [/^(?:long dress|evening gown)$/, 'long dress']],
+    [[/^(?:miniskirt|short skirt)$/, 'miniskirt'], [/^long skirt$/, 'long skirt']],
+    [[/^gold earrings$/, 'gold earrings'], [/^silver earrings$/, 'silver earrings']],
+  ];
+  const OVER = /\b(?:coat|jacket|blazer|cardigan|hoodie|robe|cloak|cape|shawl)$/;
+  const oppositesOf = (tags) => OPPOSITES.flatMap((row, i) => {
+    const has = row.filter(([test]) => tags.some((tag) => test.test(tag)));
+    if (has.length !== 1 || (i < 2 && tags.some((tag) => OVER.test(tag)))) return []; // under a coat, the cut isn't seen
+    return row.filter((item) => item !== has[0]).map(([, word]) => word);
+  });
   // An Outfit line in the lorebook is a whole outfit. Once the story names its main garment and one more
-  // piece, the rest comes with it, so the story needn't list every sleeve.
+  // piece, the rest comes with it, so the story needn't list every detail.
   const wholeOutfit = (tags, name, onlyNew) => {
     const { outfits = [] } = (castMember(name) || {}).set || {};
-    for (const whole of outfits) {
-      const main = whole.find((tag) => BODY.test(tag));
+    for (const whole of outfits.map(plainOutfit)) {
+      const main = whole[0]; // the main garment comes first
       if (!main || !tags.includes(main) || tags.filter((tag) => whole.includes(tag)).length < 2) continue;
       const cut = whole.filter((tag) => tag !== main && kindOf(main).test(tag));
       if (onlyNew && cut.length && cut.every((tag) => tags.includes(tag))) return tags; // filled before, and anything missing since came off
-      const sleeves = tags.some((tag) => /\bsleeves?\b/.test(tag));
-      const rest = whole.filter((tag) => !tags.includes(tag) && !(sleeves && /sleeve/.test(tag))
-        && (kindOf(tag) === kindOf(main) || !tags.some((own) => !whole.includes(own) && kindOf(tag).test(own))));
-      return [...tags, ...rest];
+      // The draft's guess loses to the lorebook when they can't both be true, unless the story says so.
+      const against = oppositesOf(whole.filter((tag) => !OVER.test(tag)));
+      const clash = (tag) => !whole.includes(tag) && against.some((word) => word === tag || OPPOSITES.some((row) => row.some(([test, name2]) => name2 === word && test.test(tag))));
+      const told = (tag) => new RegExp(`\\b${asPattern(tag)}\\b`, 'i').test(storyNow().replace(/-/g, ' '));
+      const real = tags.filter((tag) => !clash(tag) || told(tag));
+      const changed = oppositesOf(real.filter((tag) => clash(tag)));
+      const rest = whole.filter((tag) => !real.includes(tag) && !OPPOSITES.some((row) => row.some(([test, word]) => changed.includes(word) && test.test(tag)))
+        && (kindOf(tag) === kindOf(main) || !real.some((own) => !whole.includes(own) && kindOf(tag).test(own))));
+      return [...real, ...rest];
     }
     return tags;
   };
-  const COLOUR_WORD = /^(?:black|white|grey|blue|red|green|brown|yellow|pink|purple|orange|beige)$/;
   // ---- A saved outfit stays on until the story changes it ----
   const BODY = /\b(?:cardigan|sweater|jumper|pullover|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|(?:mini)?skirt|pants|trousers|slacks|chinos|jeans|shorts|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|nightgown|swimsuit|bikini|sportswear|towel)s?$/;
   const OUTER = /\b(?:coat|jacket|blazer|scarf|hat|gloves?)$/;
@@ -2010,7 +2067,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const keepOutfit = (person, outfit, everyday) => {
     const name = outfitName(person.name);
-    const saved = wholeOutfit(withKnit(load(outfitKey(), {})[name] || [], person.name), person.name, true);
+    const saved = wholeOutfit(fromStory(load(outfitKey(), {})[name] || [], person.name), person.name, true);
     if (!saved.length) return outfit;
     const story = storyNow();
     const at = load(outfitAtKey(), {})[name];
@@ -2027,14 +2084,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const applyOutfit = (person, outfits, states) => {
     const known = castMember(person.name);
-    const everyday = (known && known.set && known.set.clothes) || [];
+    const everyday = plainOutfit((known && known.set && known.set.clothes) || []);
     const age = ageOf(person);
     const grown = age ? age >= 18 : person.tags.includes('adult');
     const items = (sameName(states, person.name) || {}).items || [];
     const gone = items.filter(([, state]) => state === 'off').map(([garment]) => garment);
     const altered = items.map(([, state]) => state).filter((state) => state !== 'off');
     const said = sameName(outfits, person.name);
-    const outfit = keepOutfit(person, (said && { ...said, tags: wholeOutfit(withKnit(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
+    const outfit = keepOutfit(person, (said && { ...said, tags: wholeOutfit(fromStory(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
     if (!outfit) return person;
     // The usual clothes go in only when nothing else is said, and only what's still on.
     const usual = outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
