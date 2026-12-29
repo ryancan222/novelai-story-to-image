@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.27
+// @version      0.7.28
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.27';
+  const VERSION = '0.7.28';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1112,7 +1112,12 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   if (DESKTOP) sheet.append(topRow);
   sheet.append(body, bar);
 
-  const notice = make('div', `position:fixed;right:10px;${DESKTOP ? 'top:132px;width:min(380px,calc(100% - 48px));' : 'left:10px;top:10px;'}display:none;flex-direction:column;gap:10px;padding:14px;border-radius:12px;background:#13152c;color:#fff;font:15px sans-serif;box-shadow:0 2px 14px #000a;`);
+  // On a computer it's small, and placeNotice finds it somewhere off the picture. A phone needs the bigger buttons.
+  const notice = make('div', `position:fixed;display:none;flex-direction:column;background:#13152c;color:#fff;${DESKTOP
+    ? 'width:max-content;max-width:236px;gap:6px;padding:7px 9px;border-radius:9px;font:12px sans-serif;box-shadow:0 1px 8px #0008;'
+    : 'right:10px;left:10px;top:10px;gap:10px;padding:14px;border-radius:12px;font:15px sans-serif;box-shadow:0 2px 14px #000a;'}`);
+  notice.id = 'notice';
+  const NOTICE_BUTTON = DESKTOP ? `${BUTTON}font-size:12px;padding:4px 9px;border-radius:7px;cursor:pointer;` : BUTTON;
   // Focus lands here for a moment to put the phone's keyboard away. It's read-only, so it can't open one.
   const parking = make('input', 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;');
   parking.readOnly = true;
@@ -2911,10 +2916,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   let leftId = '';
   GM_addValueChangeListener('seen', (name, before, seen) => { if (seen && seen.id === leftId) { toldNoTab = false; hideNotice(); } });
   const offerSplit = (message) => {
-    const link = imageLink(`${BUTTON}display:block;text-align:center;text-decoration:none;cursor:pointer;`, 'Image page');
+    const link = imageLink(`${NOTICE_BUTTON}display:block;text-align:center;text-decoration:none;cursor:pointer;`, 'Image page');
     on(link, 'click', leaveDraft);
     showNotice(message);
-    notice.children[0].after(link, make('div', 'font-size:13px;line-height:1.4;', 'Right-click it and choose Open Link in Split View. The picture then makes itself. A plain click opens an ordinary tab.'));
+    notice.children[0].after(link, make('div', `font-size:${DESKTOP ? 11 : 13}px;line-height:1.4;`, 'Right-click it and choose Open Link in Split View. The picture then makes itself. A plain click opens an ordinary tab.'));
+    placeNotice();
   };
   let lastSent = null;
   let toldNoTab = false; // once is enough while he sorts it out
@@ -3030,17 +3036,43 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     whisper.style.visibility = '';
     if (time) hideSoon(time);
   };
+  // The spot nearest the bottom right corner that covers the least of the picture, the writing and anything tappable.
+  const placeNotice = () => {
+    if (!DESKTOP || notice.style.display === 'none' || notice.matches(':hover')) return; // never moves from under the mouse
+    const { offsetWidth: width, offsetHeight: height } = notice;
+    const busy = [opener, sheet, ...page.querySelectorAll(`img, canvas, ${EDITOR}, ${TAPPABLE}`)]
+      .map((el) => el.getBoundingClientRect())
+      .filter((box) => box.width > 8 && box.height > 8 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight);
+    const covers = (left, top) => busy.reduce((sum, box) => sum
+      + Math.max(0, Math.min(left + width + 4, box.right) - Math.max(left - 4, box.left))
+      * Math.max(0, Math.min(top + height + 4, box.bottom) - Math.max(top - 4, box.top)), 0);
+    const spots = [];
+    for (let top = innerHeight - height - 8; top >= 8; top -= 8) {
+      for (let left = innerWidth - width - 8; left >= 8; left -= 8) {
+        spots.push([left, top, covers(left, top) + (innerWidth - left - width + (innerHeight - top - height) * 2) / 100]);
+      }
+    }
+    if (!spots.length) spots.push([8, 8, 0]);
+    spots.sort((a, b) => a[2] - b[2]);
+    notice.style.visibility = 'hidden'; // so it doesn't find itself
+    const [left, top] = spots.slice(0, 40).find((spot) => clearAt(spot[0], spot[1], width, height)) || spots[0];
+    notice.style.visibility = '';
+    notice.style.left = `${left}px`;
+    notice.style.top = `${top}px`;
+  };
   const showNotice = (message, buttons = []) => {
     noticeCount += 1;
     show(whisper, 'none');
     const row = make('div', ROW);
     for (const [name, action] of [...buttons, ['Close', hideNotice]]) {
-      const button = make('button', BUTTON, name);
+      const button = make('button', NOTICE_BUTTON, name);
       on(button, 'click', action);
       row.append(button);
     }
-    notice.replaceChildren(make('div', 'line-height:1.4;', message), row, make('div', 'font-size:11px;opacity:.6;', `Version ${VERSION}${MY_COPY ? ', your copy' : ''}`));
+    notice.replaceChildren(make('div', `line-height:${DESKTOP ? 1.3 : 1.4};`, message), row);
+    if (!DESKTOP) notice.append(make('div', 'font-size:11px;opacity:.6;', `Version ${VERSION}${MY_COPY ? ', your copy' : ''}`));
     show(notice, 'flex');
+    placeNotice();
   };
 
   // The first editor is the prompt and the second is not, so only the first is used.
@@ -3228,9 +3260,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const offerBack = (kept, message) => {
     const button = ['Put it back', () => putBack(kept)];
     if (notice.style.display === 'none') { showNotice(message, [button]); return; }
-    const extra = make('button', BUTTON, button[0]);
+    const extra = make('button', NOTICE_BUTTON, button[0]);
     on(extra, 'click', button[1]);
     notice.children[1].prepend(extra);
+    placeNotice();
   };
   let promptSince = 0;
   let checkedKept = false;
@@ -3358,7 +3391,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     } finally {
       if (writing) doneWriting();
       if (replaced) {
-        offerBack(replaced, 'Your new prompt is in. I kept a copy of the one it replaced.');
+        const alone = notice.style.display === 'none';
+        offerBack(replaced, 'New prompt is in. I kept your old one.');
+        if (alone && DESKTOP) hideSoon(30000);
         if (weWrote(look().main)) { replaced = null; sessionStorage.removeItem(KEPT_HERE); }
       }
     }
@@ -3450,7 +3485,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const reading = draft && sheet.style.display !== 'none' && Date.now() - usedAt < 20000; // still looking at it
     return free && !reading && (untouched && sheet.style.display === 'none' || Date.now() - quietSince > 8000 && Date.now() - typedAt > 8000);
   };
-  const AT_RISK = "I haven't reloaded this tab because it has a prompt you typed or changed. If you tap Reload, I'll keep a copy of the prompt and character boxes, but not the undesired content.";
+  const AT_RISK = 'I haven\'t refreshed this tab, because it has a prompt you typed or changed. Reload keeps a copy, minus the undesired content.';
   const reloadPage = () => {
     if (onImage() && changedByHim(look())) keep(look());
     location.reload();
@@ -3630,6 +3665,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       ['button', showOpener],
       ['story', () => onStory() && followStory()],
       ['place', placeOpener],
+      ['notice', placeNotice],
       ['image', () => onImage() && takePending()],
       ['guard', () => onImage() && guardPrompt()],
       ['version', checkVersion],
