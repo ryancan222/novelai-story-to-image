@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.9
+// @version      0.7.10
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.9';
+  const VERSION = '0.7.10';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2653,8 +2653,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       GM_openInTab(IMAGE_URL, { active: true });
       return;
     }
-    // Sent from the round button, so the panel isn't there to say it.
-    if (sheet.style.display === 'none') {
+    // Sent from the round button, so the panel isn't there to say it. On a computer, a plain success needs no pop-up.
+    const fine = DESKTOP && answer && answer.id === id && !stale && answer.version === VERSION;
+    if (sheet.style.display === 'none' && !fine) {
       showNotice(status.textContent, [['Open a new one', () => { hideNotice(); newTabButton.click(); }]]);
       hideSoon(6000);
     }
