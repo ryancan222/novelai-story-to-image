@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.21
+// @version      0.7.22
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.21';
+  const VERSION = '0.7.22';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -355,7 +355,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const now = facts.length > 1 ? tidy(facts[0], false) : '';
     const places = {};
     for (const [, line] of before.matchAll(/^[ \t]*Where:(.*)$/gim)) {
-      for (const [, list, part] of line.matchAll(/([^;=]+)=\s*(head|chest|waist|legs|feet|whole)\b/gi)) for (const tag of splitTags(list)) places[tag] = PARTS.indexOf(part.toLowerCase());
+      for (const [, list, part] of line.matchAll(/([^;=]+)=\s*(head|chest|waist|legs|feet|whole)\b/gi)) for (const tag of splitTags(list)) places[tag] = part.toLowerCase() === 'whole' ? 1 : PARTS.indexOf(part.toLowerCase()); // a long coat still shows from the chest up
     }
     const moods = [...onePerLine(before).matchAll(/^[ \t]*Mood:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({ name, tags: splitTags(list) }));
     const earlier = tidy(facts[facts.length - 1], false).replace(/^none\W*$/i, '');
