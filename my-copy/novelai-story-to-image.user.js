@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.5
+// @version      0.7.6
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.5';
+  const VERSION = '0.7.6';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1079,7 +1079,34 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const { looks = [] } = (castMember(person.name) || {}).set || {};
     return person.tags.filter((tag) => looks.includes(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !AGED.test(tag));
   };
-  const personText = (person, withKind) => {
+  // ---- Under-18s are never sexual ----
+  // Nothing here runs unless somebody under 18 is in the picture.
+  const YOUNG = /\b(?:loli\w*|shota\w*|child(?:ren)?(?!['’]s)|kids?|toddlers?|preteens?|teen(?:s|age|ager|agers)?|underaged?|(?:elementary|middle|high) ?school(?:ers?| students?| girls?| boys?)|(?:[1-9]|1[0-7]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven)teen)[- ]years?[- ]old(?=\s*(?:$|[^\w\s]|(?:the|boy|girl|child|kid|son|daughter|sister|brother|student|pupil|male|female|man|woman)\b)))\b/i;
+  const SEXUAL = /\b(?:nsfw|sex|sexual\w*|sexy|sexily|erotic\w*|hentai|ecchi|porn\w*|lewd\w*|seduc\w*|arous\w*|horny|lust(?:ful\w*|ing)?|nud(?:e|es|ity)|naked\w*|topless(?! male)|bottomless|undress\w*|stripping|striptease|lingerie|underwear|panties|panty(?!hose)\w*|bra|bras|thong|g-string|boxers|briefs|negligee|garter (?:belt|straps)|no (?:bra|panties|pants)|upskirt|cameltoe|crotch\w*|nipples?|areolae?|penis\w*|erection|testicles|puss(?:y|ies)|vagina\w*|clitoris|anus|anal|genital\w*|pubic hair|cum(?:shots?|ming|dump)?|precum|semen|ejaculat\w*|orgasm\w*|ahegao|moan\w*|masturbat\w*|fingering|fellatio|cunnilingus|oral|deepthroat|irrumatio|paizuri|(?:hand|foot|blow|thigh)job|intercourse|penetrat\w*|insertion|futa\w*|clitoral|pasties|censored|uncensored|\w* ?censor(?:ing)?|exhibitionism|voyeurism|prostitut\w*|strippers?|incest|twincest|(?:dry |table |pillow )?humping|straddl\w*|grinding|bulge|pee(?:ing)?|in heat|aphrodisiac|tentacles?|chastity (?:cage|belt)|fucked silly|(?:butt|tail|hair|tongue|pec|boot|shoe|tentacle|glans)job|(?:upright |reverse )straddle|sexting|slave|spread (?:toes|armpit)|toe sucking|virgin (?:killer|destroyer) \w+|(?:breast|nipple)less clothes|creampie|bukkake|gangbang|threesome|doggystyle|missionary|cowgirl position|girl on top|mak(?:e|es|ing) love|grop\w*|molest\w*|rap(?:e|ed|es|ing)|bdsm|bondage|condoms?|dildo|vibrator|(?:ass|breast|crotch|hip|thigh|foot) (?:focus|grab|press)|(?:grabbing|presenting) (?:own |another's )?(?:ass|breasts?)|spread (?:legs|ass)|bed invitation)\b/i;
+  // On an adult these prove nothing, so they only count on somebody under 18.
+  const REVEALING = /\b(?:breasts?|cleavage|(?:side|under)boob|ass|butt|thighs?|midriff|navel|groin|curvy|wide hips|bikini|crop top|micro\w+|see-through|topless male|bare (?:chest|back|legs|shoulders)|(?:un(?:buttoned|zipped|done|tied)|open|torn|ripped|lifted) (?:\w+ )?(?:shirt|blouse|top|dress|skirt|pants|shorts|clothes)|(?:shirt|blouse|top|dress|skirt|pants|shorts|clothes) (?:lift|pull|up|down|open|aside|(?:pulled|hiked|rolled|ridden|bunched|pushed) (?:up|down|open|aside)))\b/i;
+  const isYoung = (person) => (ageOf(person) > 0 && ageOf(person) < 18) || (person.tags || []).some((tag) => YOUNG.test(tag));
+  const decent = (person) => (isYoung(person) ? { ...person, tags: person.tags.filter((tag) => !SEXUAL.test(tag) && !REVEALING.test(tag)) } : person);
+  // The reason this picture can't be made, or nothing. It reads the prompt exactly as it would be sent.
+  const youngProblem = () => {
+    const text = promptText().replace(/-1::[^:]*::/g, ' ');
+    const drawn = draft ? draft.people : cast.filter((person) => person.on);
+    const me = meBox.value.trim();
+    const young = [...drawn, ...(draft ? childHere : []), ...(me ? [{ name: me }] : [])].filter(isYoung);
+    if (!young.length && !YOUNG.test(text)) return '';
+    const onlyYoung = !!draft && drawn.every(isYoung);
+    const bare = !!draft && drawn.some((person) => isYoung(person) && person.bare && !person.tags.some((tag) => COVERS.test(tag)));
+    return bare || SEXUAL.test(text) || (onlyYoung && REVEALING.test(text)) ? 'Not sent. Somebody under 18 is in this picture, and it has nudity or sexual content in it.' : '';
+  };
+  const stopYoung = () => {
+    const problem = youngProblem();
+    if (!problem) return false;
+    say(problem);
+    if (sheet.style.display === 'none') showNotice(problem);
+    return true;
+  };
+  const personText = (someone, withKind) => {
+    const person = decent(someone);
     const age = ageOf(person);
     const kind = person.tags.find((tag) => /^(?:girl|boy|other)$/.test(tag));
     const word = { girl: 'woman', boy: 'man' }[kind] || 'adult';
@@ -1491,7 +1518,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return first.length > 2 && first !== 'the' && tag.split(/[^\p{L}\d]+/u).includes(first);
   });
   let blocked = { yours: new Set(), fixed: false };
-  let childHere = false;
+  let childHere = []; // lorebook people the summary names, whether or not they got a Character line
   const myWords = () => splitTags(banBox.value);
   const asPattern = (words) => words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // The image generator doesn't know anyone's name, so names become what it can draw.
@@ -1977,7 +2004,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         for (const group of [answer, ...answer.people, ...answer.shots]) group.tags = settled(group.tags);
       }
       blocked = { yours: new Set(), fixed: false };
-      childHere = answer.people.some((person) => ageOf(person) && ageOf(person) < 18);
+      childHere = cast.filter((person) => [person.name, person.name.split(' ')[0]].some((name) => name.length > 2 && !/^the$/i.test(name) && keyFits(name, answer.summary)));
       // With the player left out, a lone "a man" in the summary is usually them.
       const me = meBox.value.trim();
       const people = answer.people;
@@ -2050,7 +2077,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
           const { looks = [], clothes = [] } = (known && known.set) || {};
           const isSet = (tag) => looks.includes(tag) || clothes.includes(tag);
           const checked = checkTags(person.tags.filter((tag) => !isSet(tag)), list, ageOf(person));
-          const tags = person.tags.filter((tag) => isSet(tag) && !((childHere)));
+          const tags = person.tags.filter((tag) => isSet(tag));
           const worn = person.worn ? [...person.worn, ...checkTags(person.worn, list).tags] : [];
           return { name: person.name, from: person.from, bare: person.bare, state: person.state, worn, ...checked, tags: [...new Set([...checked.tags.filter((tag) => PEOPLE.test(tag)), ...tags, ...checked.tags])] };
         }),
@@ -2389,6 +2416,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   on(styleBox, 'input', () => { store('style', styleBox.value); showSize(); });
   on(speechBox, 'change', () => { store('dropSpeech', speechBox.checked); choose(chosen); });
   on(copyButton, 'click', () => {
+    if (stopYoung()) return;
     copyText(promptText());
     rememberOutfits();
     say('Copied.');
@@ -2419,7 +2447,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // ---- Handing over to the image page ----
   // Left where only an image page that has just opened looks, so it can't surprise one opened later.
   const leaveDraft = () => {
-    if (!isCurrent()) return;
+    if (!isCurrent() || stopYoung()) return;
     rememberOutfits();
     leftId = `${Date.now()}-${Math.random()}`;
     store('left', { id: leftId, style: styleText(), ...boxes(), text: promptText(), at: Date.now() });
@@ -2439,7 +2467,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       say('There\'s nothing to send yet.');
       return;
     }
-    if (sending) return;
+    if (sending || stopYoung()) return;
     sending = true;
     readySend(true);
     showOpener();
@@ -2498,6 +2526,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   on(storyButton, 'click', () => send());
 
   on(newTabButton, 'click', () => {
+    if (stopYoung()) return;
     store('sending', { id: `${Date.now()}`, style: styleText(), ...boxes(), text: promptText(), at: Date.now() });
     closeSheet();
     GM_openInTab(IMAGE_URL, { active: true });
