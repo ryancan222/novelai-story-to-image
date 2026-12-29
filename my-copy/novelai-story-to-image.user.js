@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.15
+// @version      0.7.16
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.15';
+  const VERSION = '0.7.16';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1558,10 +1558,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const tidyFaces = () => {
     const shots = shotsFor(draft.view);
     if (framing() !== 'scene' || !shots.length) return;
-    if (shots.every((shot) => shot.noFace)) for (const person of draft.people) person.tags = person.tags.filter((tag) => !isFace(tag) && tag !== 'looking at viewer');
+    if (shots.every((shot) => shot.noFace)) for (const person of draft.people) person.tags = person.tags.filter((tag) => (!isFace(tag) || fixedLook(person, tag)) && tag !== 'looking at viewer');
     if (draft.people.length !== 1) return;
     for (const test of [(tag) => GAZE.test(tag), isFace]) {
-      if (shots.every((shot) => shot.noFace || shot.tags.some(test))) draft.people[0].tags = draft.people[0].tags.filter((tag) => !test(tag));
+      if (shots.every((shot) => shot.noFace || shot.tags.some(test))) draft.people[0].tags = draft.people[0].tags.filter((tag) => !test(tag) || fixedLook(draft.people[0], tag));
     }
   };
   // With both of them in the picture there's no viewer, so the player is a man or a woman in it.
@@ -1852,6 +1852,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
 
   // ---- Faces ----
   const FLAT = /\b(?:serious|expressionless|neutral|calm|blank|stoic|deadpan|composed|straight face|no expression)\b/;
+  // Thick eyebrows in the lorebook are part of a face, not a mood, so a change of mood can't take them off.
+  const fixedLook = (person, tag) => (((castMember(person.name) || {}).set || {}).looks || []).includes(tag);
   const isFace = (tag) => FACE.test(tag) || SOUR.test(tag) || FLAT.test(tag);
   // Which way the head points decides whether there's a face to give an expression to.
   const faceless = (shot) => {
@@ -1874,10 +1876,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       return ['raised eyebrow', 'parted lips'];
     };
     for (const person of drawn) {
-      const own = lively(person.tags);
+      const own = lively(person.tags.filter((tag) => !fixedLook(person, tag)));
       const worded = (tag) => tag.split(' ').length > 4 && !FLAT.test(tag); // a phrase of its own, so it stays
       const mood = own.length || person.tags.some((tag) => isFace(tag) && worded(tag)) ? own : moodOf(person);
-      person.tags = [...new Set([...person.tags.filter((tag) => !isFace(tag) || worded(tag) || mood.includes(list.exact(tag) || tag)), ...mood])];
+      person.tags = [...new Set([...person.tags.filter((tag) => !isFace(tag) || fixedLook(person, tag) || worded(tag) || mood.includes(list.exact(tag) || tag)), ...mood])];
     }
     for (const shot of answer.shots) {
       const own = lively(shot.face);
@@ -1953,10 +1955,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // the built-in tag list one word at a time.
   const SAME_AS = [
     [/\b(?:polo|roll|turtle)[ -]?neck(?:ed)?\b(?! shirt)/g, 'turtleneck'], [/\b(?:jumper|pullover)\b/g, 'sweater'], [/\b(?:trousers|slacks|chinos)\b/g, 'pants'],
-    [/\btrainers\b/g, 'sneakers'], [/\btights\b/g, 'pantyhose'], [/\bwaistcoat\b/g, 'vest'], [/\bdressing gown\b/g, 'bathrobe'], [/\bknit(?:ted)?\b(?! (?:hat|cap))/g, 'ribbed'],
+    [/\btrainers\b/g, 'sneakers'], [/\btights\b/g, 'pantyhose'], [/\bwaistcoat\b/g, 'vest'], [/\bdressing gown\b/g, 'bathrobe'], [/(?<!cable[ -])\bknit(?:ted)?\b(?! (?:hat|cap))/g, 'ribbed'], [/\barmou?r\b/g, 'armor'], [/\bdungarees\b/g, 'overalls'],
     [/\bfloor-length\b/g, 'long'], [/\b(?:strapped|strappy) dress\b/g, 'spaghetti strap dress'], [/\bspectacles\b/g, 'glasses'],
   ];
-  const HEAD = /(?:coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|dress|gown|robe|kimono|skirt|pants|jeans|shorts|uniform|swimsuit|bikini|boots|shoes|heels|sandals|sneakers|gloves|scarf|hat|cap|necktie|bowtie|belt|cloak|cape|pantyhose|thighhighs|socks|earrings|necklace)$/;
+  const HEAD = /(?:coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|dress|gown|robe|kimono|skirt|pants|jeans|shorts|uniform|armor|overalls|swimsuit|bikini|boots|shoes|heels|sandals|sneakers|gloves|scarf|hat|cap|necktie|bowtie|belt|cloak|cape|pantyhose|thighhighs|socks|earrings|necklace)$/;
   const PASSING = /^(?:wet|dirty|muddy|stained|bloody|bloodstained|torn|ripped|open|unbuttoned|unzipped|wrinkled|rumpled|old|new|own|other|same|adjusting|holding|lifted|removed|undone)$/;
   const plainWords = (tag) => COLOURS.reduce((text, [from, to]) => text.replace(from, to), SAME_AS.reduce((text, [from, to]) => text.replace(from, to), tag.toLowerCase()));
   const splitGarment = (tag, list) => {
@@ -1969,11 +1971,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const left = [];
     for (let i = 0; i < words.length; i += 1) {
       const pair = i + 1 < words.length && !PASSING.test(words[i]) && list.exact(`${words[i]} ${words[i + 1]} ${head}`);
-      const one = pair || list.exact(`${words[i]} ${head}`);
+      const one = pair || list.exact(`${words[i]} ${head}`) || (PLAINER[head] && list.exact(`${words[i]} ${PLAINER[head]}`)) || (words[i].includes('-') && list.exact(words[i].replace(/-/g, ' ')));
       if (one) { found.push(one); if (pair) i += 1; } else left.push(words[i]);
     }
+    if (found.length && head === 'heels') found.push('high heels');
     return { tags: found.length ? found : [tag], left: found.length ? left : [] };
   };
+  // Where the exact garment has no tag in that colour, its nearest plain one does.
+  const PLAINER = { gown: 'dress', top: 'shirt', blouse: 'shirt', heels: 'footwear', shoes: 'footwear' };
   const KNITTED = /^(?:ribbed|turtleneck) dress$/;
   const plainOutfit = (tags) => {
     const list = loadTagList();
