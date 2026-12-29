@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.6
+// @version      0.7.7
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.6';
+  const VERSION = '0.7.7';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1124,6 +1124,10 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   };
   // The outfit of the last picture used, so an invented dress stays the same dress.
   const outfitKey = () => `outfits:${storyKey()}`;
+  // How long the story was when each outfit was saved, so only what came after can change it.
+  const outfitAtKey = () => `outfitAt:${storyKey()}`;
+  const storyNow = () => { const editor = storyEditor(); return editor ? readEditor(editor) : ''; };
+  const noteOutfitAt = (name) => store(outfitAtKey(), { ...load(outfitAtKey(), {}), [name]: storyNow().length });
   const rememberOutfits = () => {
     if (!draft) return;
     const saved = load(outfitKey(), {});
@@ -1132,8 +1136,10 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       const everyday = (known && known.set && known.set.clothes) || [];
       const clothes = wornBy(person);
       const name = (known || person).name;
-      if (!clothes.length || (clothes.length === everyday.length && clothes.every((tag) => everyday.includes(tag)))) delete saved[name];
+      if (!clothes.length) continue; // an outfit is only forgotten when another one replaces it
+      if (clothes.length === everyday.length && clothes.every((tag) => everyday.includes(tag))) delete saved[name];
       else saved[name] = clothes;
+      noteOutfitAt(name);
     }
     store(outfitKey(), saved);
     lastFraming = field(shotBox).replace(/^\|\||\|\|$/g, '').replace(/\|/g, '; or ').replace(/0\.\d::| ::/g, '');
@@ -1293,7 +1299,25 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     });
     const ageLabel = make('label', 'display:flex;gap:8px;align-items:center;font-weight:400;');
     ageLabel.append('Age', ageBox);
-    return fold(ageLabel, chips, addBox);
+    // What they have on, saved for this story. Emptying it goes back to their everyday clothes.
+    const wearBox = make('input', FIELD);
+    wearBox.placeholder = 'Such as black dress, high heels';
+    wearBox.value = wornBy(group).join(', ');
+    on(wearBox, 'change', () => {
+      const known = castMember(group.name);
+      const { name } = known || group;
+      const old = wornBy(group);
+      const typed = splitTags(wearBox.value).map((tag) => loadTagList().exact(tag) || tag);
+      const saved = load(outfitKey(), {});
+      if (typed.length) saved[name] = typed; else delete saved[name];
+      store(outfitKey(), saved);
+      noteOutfitAt(name);
+      const worn = typed.length ? typed : ((known && known.set && known.set.clothes) || []);
+      group.tags = [...new Set([...group.tags.filter((tag) => !old.includes(tag)), ...worn])];
+      group.worn = worn;
+      showDraft();
+    });
+    return fold(ageLabel, make('div', 'font-weight:400;', 'Wearing now (saved until the story changes it)'), wearBox, chips, addBox);
   };
   // Greyed out until there's a draft, so a stray tap can't send the raw story.
   const readySend = (busy = false) => {
@@ -1808,6 +1832,47 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const COVERS = /\b(?:coat|cardigan|sweater|jumper|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|swimsuit|sportswear|jacket|towel|blanket|sheet)s?$/;
   // Outer layers and scuffs only, for anyone who isn't clearly grown up.
   const MILD = /\b(?:coat|jacket|scarf|hat|gloves?|sleeves?|shoes?|boots?|footwear|socks?|barefoot|dirty|muddy|stained|rumpled|wrinkled)\b/;
+  // ---- A saved outfit stays on until the story changes it ----
+  const BODY = /\b(?:cardigan|sweater|jumper|pullover|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|(?:mini)?skirt|pants|trousers|slacks|chinos|jeans|shorts|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|nightgown|swimsuit|bikini|sportswear|towel)s?$/;
+  const OUTER = /\b(?:coat|jacket|blazer|scarf|hat|gloves?)$/;
+  const NEW_CLOTHES = /\b(?:g[eo]t(?:s|ting)? (?:changed|dressed)|chang(?:e|es|ed|ing) (?:into|out of|(?:my|her|his) clothes)|change of clothes|fresh clothes|clean clothes)\b/i;
+  const PUT_ON = /\b(?:(?:put|pull|slip|shrug|throw|tug)\w* (?:[\w'’]+ ){0,4}?(?:on|into)|wears?|wearing|wore|dressed in)\b/i;
+  // "Pulls a jumper on" names it before the on. "Pulls on a jumper" and "slips into a gown" name it after.
+  const putOn = (sentence) => {
+    const [found] = sentence.match(PUT_ON);
+    const after = sentence.slice(sentence.search(PUT_ON) + found.length);
+    return (/ on$/i.test(found) && found.split(' ').length > 2 ? found : after.slice(0, 70)).toLowerCase();
+  };
+  const changesIn = (text, name) => {
+    const theirs = new RegExp(`\\b(?:she|her|he|his|${asPattern(name.split(' ')[0])})\\b`, 'i');
+    const found = { all: false, kinds: new Set() };
+    for (const line of text.split('\n')) {
+      const his = /^\s*~/.test(line);
+      for (const sentence of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/[.!?]+/)) {
+        if (!theirs.test(sentence) && (his || !/\b(?:i|my)\b/i.test(sentence))) continue;
+        if (NEW_CLOTHES.test(sentence)) found.all = true;
+        if (PUT_ON.test(sentence) && !/\bback on\b/i.test(sentence)) for (const word of putOn(sentence).match(/[a-z-]+/g) || []) for (const kind of KINDS) if (kind.test(word)) found.kinds.add(kind);
+      }
+    }
+    return found;
+  };
+  const keepOutfit = (person, outfit, everyday) => {
+    const known = castMember(person.name);
+    const { name } = known || person;
+    const saved = load(outfitKey(), {})[name] || [];
+    if (!saved.length) return outfit;
+    const story = storyNow();
+    const at = load(outfitAtKey(), {})[name];
+    const changes = changesIn(at <= story.length ? story.slice(at) : story.slice(-RECENT_CHARS), name);
+    if (changes.all) return outfit;
+    const drafted = !outfit ? [] : outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
+    const { hers } = whoWears(storyTurns(false), [person]);
+    const fresh = drafted.filter((tag) => KINDS.some((kind) => kind.test(tag) && (changes.kinds.has(kind) || (OUTER.test(tag) && hers.has(kind)))) && !saved.includes(tag));
+    const newBody = fresh.some((tag) => BODY.test(tag));
+    const added = fresh.filter((tag) => changes.kinds.has(kindOf(tag)) || !saved.some((own) => kindOf(tag).test(own)));
+    const held = saved.filter((tag) => !CHANGED.test(tag) && !(newBody && BODY.test(tag)) && !added.some((item) => kindOf(item).test(tag)));
+    return { name: person.name, from: 'kept', tags: [...held, ...added] };
+  };
   const applyOutfit = (person, outfits, states) => {
     const known = castMember(person.name);
     const everyday = (known && known.set && known.set.clothes) || [];
@@ -1816,7 +1881,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const items = (sameName(states, person.name) || {}).items || [];
     const gone = items.filter(([, state]) => state === 'off').map(([garment]) => garment);
     const altered = items.map(([, state]) => state).filter((state) => state !== 'off');
-    const outfit = sameName(outfits, person.name) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) });
+    const outfit = keepOutfit(person, sameName(outfits, person.name) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
     if (!outfit) return person;
     // The usual clothes go in only when nothing else is said, and only what's still on.
     const usual = outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
@@ -2093,7 +2158,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       }
       summaryBox.value = answer.summary;
       memory.textContent = `${answer.place.where ? `Where: ${answer.place.where}\n` : ''}${answer.now ? `Drawing now: ${answer.now}\n` : ''}NovelAI read about ${readWords.toLocaleString('en')} words.${answer.earlier ? ` From earlier it kept: ${answer.earlier}` : ' It found nothing else from earlier to add.'}`;
-      const why = { story: 'from the story', occasion: 'guessed from the occasion', everyday: 'everyday clothes' };
+      const why = { story: 'from the story', occasion: 'guessed from the occasion', everyday: 'everyday clothes', kept: 'saved outfit, still on' };
       for (const person of draft.people) if (person.from && !(view !== 'in' && isMe(person.name))) memory.textContent += `\n${person.name}: ${why[person.from]}.${person.state ? ` Changed: ${person.state}.` : ''}`;
       if (keptOff.size) memory.textContent += `\nKept off, because it's yours: ${[...keptOff].join(', ')}.`;
       folds.notes.hint(answer.now);
