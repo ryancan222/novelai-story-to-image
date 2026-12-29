@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.18
+// @version      0.7.19
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.18';
+  const VERSION = '0.7.19';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1284,11 +1284,15 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const FOOT = /\b(?:heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers|socks?)$/;
   const fromBook = (tag) => draft.people.some((person) => (((castMember(person.name) || {}).set || {}).clothes || []).includes(tag) && (person.worn || []).includes(tag));
   const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag) || (fromBook(tag) && (!FOOT.test(tag) || draft.people.length > 1))) && !CHANGED.test(tag);
-  const quietGarment = (tag) => garment(tag) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
+  const quietGarment = (tag) => (garment(tag) || noRoom(tag)) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
   const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
+  // If no shot has room for something they're wearing, leaving it out lets NovelAI make up its own, such as
+  // court shoes for thigh boots. And a shot that names no distance may well show it.
+  const wears = (tag) => draft.people.some((person) => (person.worn || []).includes(tag));
+  const noRoom = (tag) => wears(tag) && shotOptions().every((shot, i) => listed(i, tag));
   // The draft can misjudge a shot, so a look only goes quiet, and only when no shot shows it.
   const outOfShot = (tag) => !ALWAYS.test(tag) && shotOptions().every((shot, i) => listed(i, tag));
-  const cutOff = (i, tag) => listed(i, tag) && !PEOPLE.test(tag) && !ALWAYS.test(tag) && !garment(tag) && canHide(tag);
+  const cutOff = (i, tag) => listed(i, tag) && !noRoom(tag) && !(wears(tag) && reach(shotOptions()[i] || '') < 0) && !PEOPLE.test(tag) && !ALWAYS.test(tag) && !garment(tag) && canHide(tag);
   const hiddenSomewhere = (tag) => shotOptions().some((shot, i) => cutOff(i, tag));
   const everyTag = () => [...new Set([...draft.people.flatMap((person) => person.tags), ...draft.tags.filter((tag) => !draft.faint.includes(tag))])];
   const shotText = () => {
@@ -2128,7 +2132,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const grown = age ? age >= 18 : person.tags.includes('adult');
     const items = (sameName(states, person.name) || {}).items || [];
     const gone = items.filter(([, state]) => state === 'off').map(([garment]) => garment);
-    const altered = [...new Set(items.map(([, state]) => state).filter((state) => state !== 'off').map(scuffed))];
+    // "Glasses: halfway down nose" says nothing without the glasses, and it isn't something to wear.
+    const clothing = (words) => CLOTHING.test(words) || KINDS.some((kind) => kind.test(words));
+    const changedNow = items.filter(([, state]) => state !== 'off').map(([garment, state]) => {
+      const tag = scuffed(state);
+      return !grown || loadTagList().exact(tag) || tag.includes(garment) || clothing(tag) ? { tag, on: true } : { tag: `${garment} ${tag}`, on: clothing(garment) };
+    });
+    const altered = [...new Set(changedNow.filter((item) => item.on).map((item) => item.tag))];
+    const loose = changedNow.filter((item) => !item.on).map((item) => item.tag);
     const said = sameName(outfits, person.name);
     const outfit = keepOutfit(person, (said && { ...said, tags: wholeOutfit(fromStory(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
     if (!outfit) return person;
@@ -2138,7 +2149,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const worn = [...new Set([...still, ...altered])];
     const bare = gone.length > 0 && !still.some((tag) => COVERS.test(tag));
     const others = person.tags.filter((tag) => !worn.includes(tag) && !everyday.includes(tag) && (/^(?:holding|carrying|unworn)\b/.test(tag) || (!CLOTHING.test(tag) && !gone.some((garment) => kindOf(garment).test(tag)))));
-    return { ...person, tags: [...others, ...worn], worn, altered: altered.filter((tag) => !still.includes(tag)), from: outfit.from, bare, state: [...gone.map((garment) => `${garment} off`), ...altered].join(', ') };
+    return { ...person, tags: [...new Set([...others, ...loose, ...worn])], worn, altered: altered.filter((tag) => !still.includes(tag)), from: outfit.from, bare, state: [...gone.map((garment) => `${garment} off`), ...altered].join(', ') };
   };
   const applySet = (person) => {
     const known = castMember(person.name);
