@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.23
+// @version      0.7.24
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.23';
+  const VERSION = '0.7.24';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2843,7 +2843,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const editor = storyEditor();
       const image = await askPicture();
       const report = {
-        what: 'Story to image test report', version: VERSION, made: new Date().toISOString(),
+        what: 'Story to image test report', version: VERSION, updatesItself: canRun, made: new Date().toISOString(),
         story: editor ? readEditor(editor) : '',
         passage: chosen ? { name: chosen.name, text: chosen.text } : null,
         lorebook: lorebookNow(editor),
@@ -3494,6 +3494,37 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     page.documentElement.append(frame);
     setTimeout(() => frame.remove(), 5000);
   };
+  // ---- Updating without Violentmonkey's install page ----
+  // The newer file comes from the same address Violentmonkey uses. It's kept in Violentmonkey's own storage, and the
+  // few lines at the top of the installed file run it from the next load. Some pages don't allow that, so ask first.
+  const canRun = !MY_COPY && (() => { try { return (0, eval)('1') === 1; } catch { return false; } })();
+  const NEWS_EVERY = 3 * 60 * 1000; // between all the open tabs, because GitHub only answers so many an hour
+  let fetching = false;
+  const newestCommit = async () => {
+    const commit = await read('https://api.github.com/repos/ryancan222/novelai-story-to-image/commits/main', { Accept: 'application/vnd.github.sha' });
+    return /^[0-9a-f]{40}$/.test(commit) ? HOME.replace(/main\/$/, `${commit}/`) : HOME;
+  };
+  const isVersion = (text) => /^\d+(?:\.\d+){1,3}$/.test(text);
+  // True once the new version is in and the tabs have been told.
+  const takeNewer = async (folder, version) => {
+    if (GM_getValue('newerFailed', '') === version) return false;
+    const code = await read(`${folder}novelai-story-to-image.user.js`);
+    const [, found] = code.match(/^\/\/ @version\s+(\S+)/m) || [];
+    if (found !== version || !code.startsWith('// ==UserScript==') || !/^\/\/ @namespace\s+ryan-story-to-image$/m.test(code) || !code.endsWith('}')) return false;
+    GM_setValue('newer', { version, code });
+    store('latest', version);
+    return true;
+  };
+  const lookForNews = async () => {
+    if (fetching || page.visibilityState !== 'visible' || !(onStory() || onImage()) || Date.now() - GM_getValue('newsAt', 0) < NEWS_EVERY) return;
+    fetching = true;
+    GM_setValue('newsAt', Date.now());
+    try {
+      const folder = await newestCommit();
+      const version = await read(`${folder}version.txt`);
+      if (isVersion(version) && newer(version, VERSION) && newer(version, newestSeen())) await takeNewer(folder, version);
+    } finally { fetching = false; }
+  };
   const lookForVersion = () => {
     if (page.visibilityState !== 'visible' || Date.now() - looked < LOOK_EVERY || !(onStory() || onImage())) return;
     looked = Date.now();
@@ -3526,12 +3557,17 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     updateButton.disabled = true;
     tellUpdate('Looking...');
-    const commit = await read('https://api.github.com/repos/ryancan222/novelai-story-to-image/commits/main', { Accept: 'application/vnd.github.sha' });
-    const folder = /^[0-9a-f]{40}$/.test(commit) ? HOME.replace(/main\/$/, `${commit}/`) : HOME;
+    const folder = await newestCommit();
     const version = await read(`${folder}version.txt`);
     updateButton.disabled = false;
     if (!/^\d+(?:\.\d+){1,3}$/.test(version)) { tellUpdate('GitHub didn\'t answer. Try again in a minute.'); return; }
     if (!MY_COPY && !newer(version, VERSION)) { tellUpdate('You have the newest version.'); return; }
+    if (canRun && await takeNewer(folder, version)) {
+      tellUpdate(`Version ${version} is in. Refreshing...`);
+      sessionStorage.setItem('story-to-image-reload', version);
+      setTimeout(() => location.reload(), 800);
+      return;
+    }
     tellUpdate(`Version ${version} is out. Tap install on the page that opens, then come back here and close this panel. This tab reloads itself.`);
     // Ready to reload as soon as he's back and the panel is shut.
     sessionStorage.setItem(WAITING, JSON.stringify({ version, since: Date.now() - FETCH_TIME[0] * 60000, tries: 0 }));
@@ -3542,6 +3578,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (MY_COPY) return;
     // Violentmonkey may have the new one already, however it got there. Its frame says so, and checkVersion reloads.
     if (page.visibilityState === 'visible' && (onStory() || onImage()) && Date.now() - probedAt > 60000) probe();
+    if (canRun) lookForNews();
     lookForVersion();
     const waiting = readWaiting();
     if (!waiting.version || page.visibilityState !== 'visible' || !(onStory() || onImage())) return;
