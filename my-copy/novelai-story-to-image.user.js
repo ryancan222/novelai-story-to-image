@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.24
+// @version      0.7.25
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.24';
+  const VERSION = '0.7.25';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1292,13 +1292,16 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   // A garment is never dropped, or they'd be drawn without it. Out of frame, it only goes quiet.
   // In the shot's own text nobody owns it, so a lorebook detail such as a high collar gets lost or lands on someone else.
   const FOOT = /\b(?:heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers|socks?)$/;
-  const fromBook = (tag) => draft.people.some((person) => (draft.people.length > 1 || (((castMember(person.name) || {}).set || {}).clothes || []).includes(tag)) && (person.worn || []).includes(tag));
+  const fromBook = (tag) => draft.people.some((person) => (draft.people.length > 1 || bookClothes(person).includes(tag)) && wearing(person, tag));
   const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag) || (fromBook(tag) && (!FOOT.test(tag) || draft.people.length > 1))) && !CHANGED.test(tag);
   const quietGarment = (tag) => (garment(tag) || noRoom(tag)) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
   const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
   // If no shot has room for something they're wearing, leaving it out lets NovelAI make up its own, such as
   // court shoes for thigh boots. And a shot that names no distance may well show it.
-  const wears = (tag) => draft.people.some((person) => (person.worn || []).includes(tag));
+  // Somebody the draft wrote no Outfit line for is in their lorebook clothes, and those count as worn too.
+  const bookClothes = (person) => ((castMember(person.name) || {}).set || {}).clothes || [];
+  const wearing = (person, tag) => (person.worn || []).includes(tag) || (person.tags.includes(tag) && bookClothes(person).includes(tag));
+  const wears = (tag) => draft.people.some((person) => wearing(person, tag));
   const noRoom = (tag) => wears(tag) && shotOptions().every((shot, i) => listed(i, tag));
   // The draft can misjudge a shot, so a look only goes quiet, and only when no shot shows it.
   const outOfShot = (tag) => !ALWAYS.test(tag) && shotOptions().every((shot, i) => listed(i, tag));
