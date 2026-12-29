@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.17
+// @version      0.7.18
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.17';
+  const VERSION = '0.7.18';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -330,17 +330,24 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
 
   const splitTags = (text) => [...new Set(text.split(/[,\n]/).map(cleanTag).filter((tag) => tag && tag.length < 80))];
   const PARTS = ['head', 'chest', 'waist', 'legs', 'feet', 'whole'];
+  // "One gloved hand on the rail" still means a pair, unless the story says one is missing.
+  const pairs = (answer) => {
+    if (/\b(?:one|single|other|lone|missing|lost|left|right) (?:[a-z]+ )?glove\b|\bglove (?:off|in|from)\b/i.test(storyNow().slice(-RECENT_CHARS))) return answer;
+    return answer.replace(/\b(?:single|one) ((?:[a-z-]+ ){0,2})gloves?\b/gi, '$1gloves');
+  };
+  // "Outfit: Ann = story: red coat; Bea = everyday: blue dress" is two people on one line.
+  const onePerLine = (text) => text.replace(/^[ \t]*(Outfit|State|Mood):.*$/gim, (line, label) => line.replace(/;\s*(?=[^;:=\n]+=)/g, `\n${label}: `));
   const parseAnswer = (answer) => {
-    const reply = answer.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#`]/g, '').split('<|')[0];
+    const reply = pairs(answer).replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#`]/g, '').split('<|')[0];
     const nowAt = reply.search(/^[ \t]*Now:/im);
     const whole = reply.slice(Math.max(0, nowAt)).replace(/^\s*Now:/i, '');
     const spot = nowAt > 0 ? reply.slice(0, nowAt).replace(/^\s*Place:/i, '').split('=').map((part) => part.trim()) : [];
     const place = spot.length > 2 ? { where: tidy(spot[1], false).replace(/[.\s]+$/, ''), tags: splitTags(spot[2]).slice(0, 4) } : { where: '', tags: [] };
     const tagsAt = whole.search(/^[ \t]*Tags:/im);
     const before = whole.slice(0, Math.max(0, tagsAt));
-    const outfits = [...before.matchAll(/^[ \t]*Outfit:\s*([^=\n]+?)\s*=\s*(story|occasion|everyday)\b[^:\n]*:(.*)$/gim)]
+    const outfits = [...onePerLine(before).matchAll(/^[ \t]*Outfit:\s*([^=\n]+?)\s*=\s*(story|occasion|everyday)\b[^:\n]*:(.*)$/gim)]
       .map(([, name, from, list]) => ({ name, from: from.toLowerCase(), tags: splitTags(list) })).filter((item) => item.tags.length);
-    const states = [...before.matchAll(/^[ \t]*State:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({
+    const states = [...onePerLine(before).matchAll(/^[ \t]*State:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({
       name,
       items: list.split(';').map((item) => item.split(':').map((part) => cleanTag(part))).map(([garment, state]) => [garment, /^(?:hiked|pulled|pushed|rolled|ridden|bunched|rucked|torn|ripped|unbuttoned|unzipped|undone|open|untucked|rumpled|wrinkled|crumpled|dirty|muddy|stained|soaked|wet)(?: (?:up|down|open|aside))?$/.test(state) ? (/ (?:up|down|open|aside)$/.test(state) ? `${garment} ${state}` : `${state} ${garment}`) : state]).filter(([garment, state]) => garment && state && !/^(?:on|worn|normal|as normal|none|intact|fine)$/.test(state)),
     }));
@@ -350,7 +357,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     for (const [, line] of before.matchAll(/^[ \t]*Where:(.*)$/gim)) {
       for (const [, list, part] of line.matchAll(/([^;=]+)=\s*(head|chest|waist|legs|feet|whole)\b/gi)) for (const tag of splitTags(list)) places[tag] = PARTS.indexOf(part.toLowerCase());
     }
-    const moods = [...before.matchAll(/^[ \t]*Mood:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({ name, tags: splitTags(list) }));
+    const moods = [...onePerLine(before).matchAll(/^[ \t]*Mood:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({ name, tags: splitTags(list) }));
     const earlier = tidy(facts[facts.length - 1], false).replace(/^none\W*$/i, '');
     const text = whole.slice(Math.max(0, tagsAt)).replace(/^\s*Tags:/i, '');
     const view = (text.match(/^\s*View:\s*(pov|camera|together)\b/im) || [])[1];
@@ -1114,6 +1121,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   let draftLog = 'none';
   let draftRun = 0;
   let draftedAt = 0;
+  let draftedText = ''; // the story as it stood when the draft was made
+  let draftedPassage = '';
   const join = (parts) => parts.filter(Boolean).join(', ');
   // Ages are kept per story, so each one only needs setting once.
   const ageKey = () => `ages:${storyKey()}`;
@@ -1217,19 +1226,20 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     return known ? known.name : (sameName(old, name) || { name }).name;
   };
   const storyNow = () => { const editor = storyEditor(); return editor ? readEditor(editor) : ''; };
-  const noteOutfitAt = (name) => store(outfitAtKey(), { ...load(outfitAtKey(), {}), [name]: storyNow().length });
+  const noteOutfitAt = (name, length = storyNow().length) => store(outfitAtKey(), { ...load(outfitAtKey(), {}), [name]: length });
+  let draftedLength = 0; // anything after this wasn't in the draft, so it can still change what they wear
   const rememberOutfits = () => {
     if (!draft) return;
     const saved = load(outfitKey(), {});
     for (const person of draft.people) {
       const known = castMember(person.name);
       const everyday = (known && known.set && known.set.clothes) || [];
-      const clothes = wornBy(person);
+      const clothes = wornBy(person).filter((tag) => !(person.altered || []).includes(tag)); // a scuff isn't an outfit
       const name = outfitName(person.name);
       if (!clothes.length) continue; // an outfit is only forgotten when another one replaces it
       if (clothes.length === everyday.length && clothes.every((tag) => everyday.includes(tag))) delete saved[name];
       else saved[name] = clothes;
-      noteOutfitAt(name);
+      noteOutfitAt(name, draftedLength);
     }
     store(outfitKey(), saved);
     lastFraming = field(shotBox).replace(/^\|\||\|\|$/g, '').replace(/\|/g, '; or ').replace(/0\.\d::| ::/g, '');
@@ -1270,8 +1280,11 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const CHANGED = / (?:up|down|open|aside)$/;
   const beyond = (shot, tag) => reach(shot) >= 0 && placeOf(tag) > reach(shot);
   // A garment is never dropped, or they'd be drawn without it. Out of frame, it only goes quiet.
-  const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag)) && !CHANGED.test(tag);
-  const quietGarment = (tag) => garment(tag) && shotOptions().every((shot) => beyond(shot, tag));
+  // In the shot's own text nobody owns it, so a lorebook detail such as a high collar gets lost or lands on someone else.
+  const FOOT = /\b(?:heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers|socks?)$/;
+  const fromBook = (tag) => draft.people.some((person) => (((castMember(person.name) || {}).set || {}).clothes || []).includes(tag) && (person.worn || []).includes(tag));
+  const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag) || (fromBook(tag) && (!FOOT.test(tag) || draft.people.length > 1))) && !CHANGED.test(tag);
+  const quietGarment = (tag) => garment(tag) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
   const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
   // The draft can misjudge a shot, so a look only goes quiet, and only when no shot shows it.
   const outOfShot = (tag) => !ALWAYS.test(tag) && shotOptions().every((shot, i) => listed(i, tag));
@@ -2084,7 +2097,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const keepOutfit = (person, outfit, everyday) => {
     const name = outfitName(person.name);
-    const saved = wholeOutfit(fromStory(load(outfitKey(), {})[name] || [], person.name), person.name, true);
+    const list = loadTagList();
+    const usual = ((castMember(name) || {}).set || {}).clothes || [];
+    const real = (load(outfitKey(), {})[name] || []).filter((tag) => usual.includes(tag) || list.exact(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
+    const saved = wholeOutfit(fromStory(real, person.name), person.name, true);
     if (!saved.length) return outfit;
     const story = storyNow();
     const at = load(outfitAtKey(), {})[name];
@@ -2099,6 +2115,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const held = saved.filter((tag) => !CHANGED.test(tag) && !(newBody && BODY.test(tag)) && !added.some((item) => kindOf(item).test(tag)));
     return { name: person.name, from: 'kept', tags: [...held, ...added] };
   };
+  // "Dirty brown dungarees" is no tag, but "dirty clothes" is.
+  const scuffed = (state) => {
+    const list = loadTagList();
+    const [how, ...rest] = state.split(' ');
+    return list.exact(state) || (rest.length && PASSING.test(how) && (list.exact(`${how} ${plainWords(rest.join(' ')).split(' ').pop()}`) || list.exact(`${how} clothes`))) || state;
+  };
   const applyOutfit = (person, outfits, states) => {
     const known = castMember(person.name);
     const everyday = plainOutfit((known && known.set && known.set.clothes) || []);
@@ -2106,7 +2128,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const grown = age ? age >= 18 : person.tags.includes('adult');
     const items = (sameName(states, person.name) || {}).items || [];
     const gone = items.filter(([, state]) => state === 'off').map(([garment]) => garment);
-    const altered = items.map(([, state]) => state).filter((state) => state !== 'off');
+    const altered = [...new Set(items.map(([, state]) => state).filter((state) => state !== 'off').map(scuffed))];
     const said = sameName(outfits, person.name);
     const outfit = keepOutfit(person, (said && { ...said, tags: wholeOutfit(fromStory(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
     if (!outfit) return person;
@@ -2116,7 +2138,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const worn = [...new Set([...still, ...altered])];
     const bare = gone.length > 0 && !still.some((tag) => COVERS.test(tag));
     const others = person.tags.filter((tag) => !worn.includes(tag) && !everyday.includes(tag) && (/^(?:holding|carrying|unworn)\b/.test(tag) || (!CLOTHING.test(tag) && !gone.some((garment) => kindOf(garment).test(tag)))));
-    return { ...person, tags: [...others, ...worn], worn, from: outfit.from, bare, state: [...gone.map((garment) => `${garment} off`), ...altered].join(', ') };
+    return { ...person, tags: [...others, ...worn], worn, altered: altered.filter((tag) => !still.includes(tag)), from: outfit.from, bare, state: [...gone.map((garment) => `${garment} off`), ...altered].join(', ') };
   };
   const applySet = (person) => {
     const known = castMember(person.name);
@@ -2251,7 +2273,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       return;
     }
     clearDraft();
+    checkStory();
     draftedAt = Date.now();
+    draftedText = seenText;
+    draftedPassage = passageNow();
+    draftedLength = storyNow().length;
     const run = draftRun;
     draftButton.disabled = true;
     say('Searching Danbooru\'s tags...');
@@ -2367,7 +2393,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const checked = checkTags(person.tags.filter((tag) => !isSet(tag) && !never.has(tag) && !never.has(list.exact(tag))), list, ageOf(person));
         const tags = person.tags.filter((tag) => isSet(tag));
         const worn = person.worn ? [...person.worn, ...checkTags(person.worn, list).tags] : [];
-        return { name: person.name, from: person.from, bare: person.bare, state: person.state, worn, ...checked, tags: [...new Set([...checked.tags.filter((tag) => PEOPLE.test(tag)), ...tags, ...checked.tags])] };
+        return { name: person.name, from: person.from, bare: person.bare, altered: person.altered || [], state: person.state, worn, ...checked, tags: [...new Set([...checked.tags.filter((tag) => PEOPLE.test(tag)), ...tags, ...checked.tags])] };
       };
       // The player, for pictures of both of them: clothes and actions from the Unseen line, and nothing of the face.
       const shadowOf = (name) => {
@@ -2423,7 +2449,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       if (run === draftRun) draftButton.disabled = false;
     }
   };
-  on(draftButton, 'click', makeDraft);
+  // With the panel left open, the story may have moved on underneath it.
+  const freshen = () => {
+    if (!chosen || chosen.name === 'Highlighted' || sceneBox.value !== tidy(chosen.text, speechBox.checked)) return; // his own words stay
+    const { name, text } = chosen;
+    prepare();
+    choose(choices.find((item) => item.name === name) || choices.find((item) => item.name !== 'Highlighted') || { name, text });
+  };
+  on(draftButton, 'click', () => { freshen(); makeDraft(); });
   on(summaryBox, 'input', showSize);
   on(shotBox, 'input', showSize);
   on(shotButton, 'click', () => { nextShot(); showSize(); });
@@ -2604,7 +2637,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
 
   let drag = null;
   // False once the story has moved on, so the round button can't send an old scene.
-  const isCurrent = () => !!draft && writtenAt <= draftedAt;
+  // Words he typed or pasted himself count too, once there's enough of them to change the scene.
+  const movedOn = () => seenText !== draftedText && squash(seenText).length - squash(draftedText).length > MAX_TYPED && passageNow() !== draftedPassage;
+  const isCurrent = () => !!draft && writtenAt <= draftedAt && !movedOn();
   let sending = false;
   // The Picture button floats near the top right, in the first gap that isn't
   // over something tappable. Once dragged, it stays where it was put.
