@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.19
+// @version      0.7.20
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.19';
+  const VERSION = '0.7.20';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2917,10 +2917,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     store('sending', { id, auto, style: styleText(), ...boxes(), text: promptText(), at: Date.now() });
     say('Looking for your image tab...');
     await wait(1000);
+    // Only an old tab has answered so far. An up-to-date one in the background can be slower.
+    const readyTab = () => { const tab = load('ready', null); return tab && tab.id === id ? tab : null; };
+    for (let i = 0; i < 6 && !readyTab() && (load('seen', '') || {}).old && load('seen', '').id === id; i += 1) await wait(250);
     readySend();
     sending = false;
     showOpener();
-    const answer = load('seen', '');
+    const answer = readyTab() || load('seen', '');
     const stale = answer && answer.id === id && answer.old;
     if (auto) {
       const heard = answer && answer.id === id && !stale;
@@ -3399,6 +3402,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       return;
     }
     store('seen', { id: pending.id, version: VERSION });
+    store('ready', { id: pending.id, version: VERSION }); // an old tab left open writes over 'seen', but not this
     // Beside the story in Split View it's already in sight, and coming to the front would take the cursor.
     if (page.visibilityState !== 'visible' && !pending.auto) window.focus(); // Violentmonkey brings this tab to the front
     takePending();
