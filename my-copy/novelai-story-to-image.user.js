@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.16
+// @version      0.7.17
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.16';
+  const VERSION = '0.7.17';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -51,7 +51,7 @@
   const page = document;
   // Violentmonkey can lose a setting around an update, so NovelAI's own storage in this browser holds a
   // second copy, and that copy is read first. The token and the story's text are never copied there.
-  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept)$|^(?:outfits|outfitAt|ages|book):/;
+  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|ages|book):/;
   const copyOf = (key) => `story-to-image:${key}`;
   const store = (key, value) => {
     GM_setValue(key, value);
@@ -70,10 +70,15 @@
   // Violentmonkey also runs this in frames. A tab opens a tiny hidden one to see which version it
   // would get now, so all a frame does is report its number.
   const newer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0;
+  // Kept in two places, and either can miss an update, so go by whichever is newer.
+  const newestSeen = () => {
+    const [copy, kept] = [load('latest', ''), GM_getValue('latest', '')];
+    return newer(kept, copy) ? kept : copy;
+  };
   const PROBE = 'story-to-image-probe';
   if (window.top !== window.self) {
     try { sessionStorage.setItem(PROBE, VERSION); } catch { /* not our tab's storage */ }
-    if (newer(VERSION, load('latest', ''))) store('latest', VERSION);
+    if (newer(VERSION, newestSeen())) store('latest', VERSION);
     return;
   }
   const on = (target, type, action, early) => target.addEventListener(type, action, early);
@@ -2888,11 +2893,17 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       }
       return;
     }
-    if (answer === id || (stale && DESKTOP)) {
+    if (stale && DESKTOP) {
+      // The old tab has pictures or a prompt worth keeping, so it stays put and a fresh one takes this.
+      say('Your image tab was on an older version, so I opened a fresh one.');
+      GM_openInTab(IMAGE_URL, { active: true });
+      return;
+    }
+    if (answer === id) {
       say('Your image tab is running an older version of this script. Tap Open a new one for a fresh tab.');
       show(newTabButton, '');
     } else if (answer && answer.id === id && !stale) {
-      say(answer.version === VERSION
+      say(answer.version === VERSION || DESKTOP
         ? DESKTOP ? 'Sent to your image tab.' : 'Sent to your image tab. If it didn\'t open by itself, switch over and it fills itself in, or tap Open a new one.'
         : 'Your image tab is running a different version of this script. Tap Open a new one for a fresh tab.');
       show(newTabButton, '');
@@ -2907,7 +2918,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       return;
     }
     // Sent from the round button, so the panel isn't there to say it. On a computer, a plain success needs no pop-up.
-    const fine = DESKTOP && answer && answer.id === id && !stale && answer.version === VERSION;
+    const fine = DESKTOP && answer && answer.id === id && !stale;
     if (sheet.style.display === 'none' && !fine) {
       showNotice(status.textContent, [['Open a new one', () => { hideNotice(); newTabButton.click(); }]]);
       hideSoon(6000);
@@ -3329,11 +3340,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
 
   // An image tab holding pictures doesn't reload itself, so it may be on an old version.
   // It then keeps quiet, and the story tab opens a fresh one instead.
-  const outdated = () => newer(load('latest', ''), VERSION);
+  const outdated = () => newer(newestSeen(), VERSION);
   const arrived = (name, before, pending) => {
     const seen = load('seen', '') || {};
     if (!onImage() || !pending || (seen.id === pending.id && !seen.old)) return;
-    if (outdated()) { store('seen', { id: pending.id, version: VERSION, old: true }); return; }
+    if (outdated()) {
+      // A newer tab gets to answer first.
+      setTimeout(() => {
+        const now = load('seen', '') || {};
+        if (now.id !== pending.id) store('seen', { id: pending.id, version: VERSION, old: true });
+      }, 400);
+      return;
+    }
     store('seen', { id: pending.id, version: VERSION });
     // Beside the story in Split View it's already in sight, and coming to the front would take the cursor.
     if (page.visibilityState !== 'visible' && !pending.auto) window.focus(); // Violentmonkey brings this tab to the front
@@ -3356,7 +3374,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (onImage()) return !filling && !writing && Date.now() - generatedAt > 90000 && !hasPictures() && !promptAtRisk();
     const text = trackedEditor ? readEditor(trackedEditor) : '';
     if (text !== quietText || !quietSince) { quietText = text; quietSince = Date.now(); }
-    return sheet.style.display === 'none' && untouched || sheet.style.display === 'none' && Date.now() - quietSince > 8000 && Date.now() - typedAt > 8000;
+    // An open panel only matters while there's a draft in it. Everything else in there is already saved.
+    const free = sheet.style.display === 'none' || (!draft && !draftButton.disabled);
+    return free && (untouched && sheet.style.display === 'none' || Date.now() - quietSince > 8000 && Date.now() - typedAt > 8000);
   };
   const atRisk = () => (!promptAtRisk() ? 'pictures you may not have saved.' : `${hasPictures() ? 'pictures you may not have saved, and ' : ''}a prompt you typed or changed. If you tap Reload, I'll keep a copy of the prompt and character boxes, but not the undesired content.`);
   const reloadPage = () => {
@@ -3365,7 +3385,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   let toldVersion = '';
   const checkVersion = () => {
-    const latest = load('latest', '');
+    const latest = newestSeen();
     if (!newer(latest, VERSION) || !(onStory() || onImage())) return;
     const tried = sessionStorage.getItem('story-to-image-reload') === latest;
     if (!tried && safeToReload()) {
@@ -3391,13 +3411,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   let looked = 0;
   let toldWaiting = '';
   let hiddenAt = 0;
+  let probedAt = 0;
   on(page, 'visibilitychange', () => {
     if (page.visibilityState !== 'visible') { hiddenAt = Date.now(); return; }
+    probedAt = 0; // he may just have updated it in Violentmonkey
     if (Date.now() - hiddenAt < 60000) return;
     looked = 0; // back after a while, so look straight away
     untouched = true;
   });
-  let probedAt = 0;
   const probe = () => {
     if (Date.now() - probedAt < 6000) return;
     probedAt = Date.now();
@@ -3455,6 +3476,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   });
   const awaitVersion = () => {
     if (MY_COPY) return;
+    // Violentmonkey may have the new one already, however it got there. Its frame says so, and checkVersion reloads.
+    if (page.visibilityState === 'visible' && (onStory() || onImage()) && Date.now() - probedAt > 60000) probe();
     lookForVersion();
     const waiting = readWaiting();
     if (!waiting.version || page.visibilityState !== 'visible' || !(onStory() || onImage())) return;
@@ -3484,7 +3507,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       ]);
     }
   };
-  if (newer(VERSION, load('latest', ''))) store('latest', VERSION);
+  if (newer(VERSION, newestSeen())) store('latest', VERSION);
   GM_addValueChangeListener('latest', checkVersion);
   on(page, 'visibilitychange', checkVersion);
 
