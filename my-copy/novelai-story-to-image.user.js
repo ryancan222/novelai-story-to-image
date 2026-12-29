@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.25
+// @version      0.7.26
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.25';
+  const VERSION = '0.7.26';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -3431,21 +3431,26 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // A tab left open through an update keeps its old script until it reloads.
   // Nothing tapped or typed since the page opened or he came back to it, so nothing to lose.
   let untouched = true;
-  for (const type of ['pointerdown', 'keydown', 'input']) on(page, type, () => { untouched = false; }, true);
+  let usedAt = 0;
+  for (const type of ['pointerdown', 'keydown', 'input']) on(page, type, () => { untouched = false; usedAt = Date.now(); }, true);
+  // A picture he starts himself needs its time to finish too, the same as one started from here.
+  const started = () => { if (onImage()) generatedAt = Date.now(); };
+  on(page, 'click', ({ target }) => { const button = onImage() && generateButton(); if (button && button.contains(target)) started(); }, true);
+  on(page, 'keydown', ({ key, ctrlKey, metaKey }) => { if (key === 'Enter' && (ctrlKey || metaKey)) started(); }, true);
   let quietText = '';
   let quietSince = 0;
-  // Pictures not saved yet would be lost in a reload, and so would half-typed words.
-  const hasPictures = () => [...page.querySelectorAll('img, canvas')].some((el) => (el.naturalWidth || el.width) >= 256 && (el.tagName === 'CANVAS' || /^(?:blob|data):/.test(el.src)));
+  // Half-typed words would be lost in a reload. Pictures would too, but he wants the update more.
   const promptAtRisk = () => handAt > 0 || changedByHim(look());
   const safeToReload = () => {
-    if (onImage()) return !filling && !writing && Date.now() - generatedAt > 90000 && !hasPictures() && !promptAtRisk();
+    if (onImage()) return !filling && !writing && Date.now() - generatedAt > 90000 && !promptAtRisk();
     const text = trackedEditor ? readEditor(trackedEditor) : '';
     if (text !== quietText || !quietSince) { quietText = text; quietSince = Date.now(); }
-    // An open panel only matters while there's a draft in it. Everything else in there is already saved.
-    const free = sheet.style.display === 'none' || (!draft && !draftButton.disabled);
-    return free && (untouched && sheet.style.display === 'none' || Date.now() - quietSince > 8000 && Date.now() - typedAt > 8000);
+    // An open panel doesn't hold an update up, unless it's busy or he's changing something in it.
+    const free = !draftButton.disabled && !sending && (sheet.style.display === 'none' || !editing());
+    const reading = draft && sheet.style.display !== 'none' && Date.now() - usedAt < 20000; // still looking at it
+    return free && !reading && (untouched && sheet.style.display === 'none' || Date.now() - quietSince > 8000 && Date.now() - typedAt > 8000);
   };
-  const atRisk = () => (!promptAtRisk() ? 'pictures you may not have saved.' : `${hasPictures() ? 'pictures you may not have saved, and ' : ''}a prompt you typed or changed. If you tap Reload, I'll keep a copy of the prompt and character boxes, but not the undesired content.`);
+  const AT_RISK = "I haven't reloaded this tab because it has a prompt you typed or changed. If you tap Reload, I'll keep a copy of the prompt and character boxes, but not the undesired content.";
   const reloadPage = () => {
     if (onImage() && changedByHim(look())) keep(look());
     location.reload();
@@ -3460,12 +3465,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       location.reload();
       return;
     }
-    if (toldVersion === latest || page.visibilityState !== 'visible' || (!tried && onStory())) return;
+    if (toldVersion === latest || page.visibilityState !== 'visible' || (!tried && (onStory() || !promptAtRisk()))) return; // anything else is only a short wait
     toldVersion = latest;
     if (tried) {
       showNotice(`Version ${latest} is installed, but reloading this tab still gives ${VERSION}. Open a fresh tab, then close this one.`, [['Open a fresh tab', () => GM_openInTab(location.href, { active: true })]]);
     } else {
-      showNotice(`Version ${latest} is installed. I haven't reloaded this tab because it has ${atRisk()}`, [['Reload', () => { sessionStorage.setItem('story-to-image-reload', latest); reloadPage(); }]]);
+      showNotice(`Version ${latest} is installed. ${AT_RISK}`, [['Reload', () => { sessionStorage.setItem('story-to-image-reload', latest); reloadPage(); }]]);
     }
   };
   // An open tab can't see that Violentmonkey has a new version, so it asks GitHub for the
@@ -3586,6 +3591,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const waiting = readWaiting();
     if (!waiting.version || page.visibilityState !== 'visible' || !(onStory() || onImage())) return;
     if (!newer(waiting.version, VERSION)) { sessionStorage.removeItem(WAITING); return; }
+    if (canRun && !newer(waiting.version, newestSeen())) return; // it's in, so checkVersion does the rest
     const minutes = (Date.now() - waiting.since) / 60000;
     safeToReload(); // starts the clock on how long the story has been quiet
     if (minutes < 30) probe();
@@ -3599,9 +3605,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (!tooSoon && waiting.tries < FETCH_TIME.length) {
       if (minutes < FETCH_TIME[waiting.tries]) return;
       if (safeToReload()) again();
-      else if (onImage() && toldWaiting !== waiting.version) {
+      else if (onImage() && promptAtRisk() && toldWaiting !== waiting.version) {
         toldWaiting = waiting.version;
-        showNotice(`Version ${waiting.version} is out. I haven't reloaded this tab because it has ${atRisk()}`, [['Reload', again]]);
+        showNotice(`Version ${waiting.version} is out. ${AT_RISK}`, [['Reload', again]]);
       }
     } else if (toldWaiting !== waiting.version && minutes >= FETCH_TIME[FETCH_TIME.length - 1] + 1) {
       toldWaiting = waiting.version;
