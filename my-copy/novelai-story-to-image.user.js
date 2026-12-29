@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.14
+// @version      0.7.15
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.14';
+  const VERSION = '0.7.15';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -389,9 +389,12 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   };
   let lastRead = 'none'; // sizes only
   let readWords = 0;
+  let lastAsk = null; // what was asked and what came back, for a test report
   const askModel = async (token, scene, earlier, looks, extra, matches) => {
     readWords = `${earlier.older} ${earlier.recent} ${scene}`.split(/\s+/).filter(Boolean).length;
     lastRead = `${earlier.older.length}+${earlier.recent.length}+${scene.length}`;
+    const prompt = modelPrompt(scene, earlier, looks, extra, matches);
+    lastAsk = { at: Date.now(), prompt, status: 'no answer', reply: '' };
     let reply;
     try {
       reply = await request({
@@ -400,7 +403,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         data: JSON.stringify({
           model: TEXT_MODEL,
-          prompt: modelPrompt(scene, earlier, looks, extra, matches),
+          prompt,
           max_tokens: 2000,
           temperature: 0.5,
           top_p: 0.95,
@@ -412,6 +415,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       draftLog = error.message;
       throw new Error(error.message === 'timeout' ? 'NovelAI took too long to answer. Try again.' : 'I couldn\'t reach NovelAI. Check your connection, then try again.');
     }
+    lastAsk.status = reply.status;
+    lastAsk.reply = reply.responseText;
     draftLog = `status ${reply.status}, answer ${reply.responseText.length} characters`;
     if (reply.status < 200 || reply.status > 299) {
       throw new Error(PROBLEMS[reply.status] || `NovelAI had a problem (${reply.status}). Try again in a minute.`);
@@ -1062,6 +1067,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const closeButton = make('button', `${BUTTON + DARK}flex:none;width:54px;height:54px;font-size:24px;padding:0;`, '×');
   closeButton.setAttribute('aria-label', 'Close');
   const detailsButton = make('button', BUTTON + DARK, 'Copy details');
+  const reportButton = make('button', BUTTON + DARK, 'Save test report');
   const newTabButton = make('button', `${BUTTON + DARK}display:none;`, 'Open a new one');
   const sendRow = make('div', 'display:flex;gap:8px;');
   sendRow.append(sendButton);
@@ -1075,6 +1081,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   bar.append(status, newTabButton, sendRow);
   const tools = make('div', ROW);
   tools.append(copyButton, detailsButton, bookButton, tokenButton, bookFile);
+  if (DESKTOP) detailsButton.after(reportButton);
   if (DESKTOP) topRow.append(caret, draftButton); else body.append(draftButton);
   body.append(draftBox,
     section('story', 'Story passage', false, sources, sceneBox, speechLabel, castRow, storyButton),
@@ -2735,6 +2742,91 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     say('Details copied. They hold sizes only, none of your story.');
   });
 
+  // ---- Test report ----
+  // Everything needed to replay a draft somewhere else, in one file. It is saved to his own computer and
+  // sent nowhere. The token is never put in, and is taken out again if it turns up inside anything else.
+  const settingsNow = () => Object.fromEntries(['style', 'artists', 'me', 'meMode', 'read', 'mix', 'auto', 'generate', 'ban', 'instruction', 'framing', 'shuffle', 'keepOut', 'push', 'looksPush', 'shotPush', 'dropSpeech', 'loop'].map((key) => [key, load(key, null)]));
+  const lorebookNow = (editor) => {
+    try {
+      const book = findLorebook(editor);
+      if (!book) return null;
+      const names = Object.fromEntries([...book.categories].map((item) => [String(item.id), String(item.name)]));
+      return [...book.entries].map((entry) => ({
+        displayName: String(entry.displayName || ''), category: names[String(entry.category)] || '', text: String(entry.text || ''),
+        keys: [...(entry.keys || [])].map(String), enabled: entry.enabled !== false, forceActivation: !!entry.forceActivation,
+      }));
+    } catch (error) { return null; }
+  };
+  const askPicture = async () => {
+    const id = `${Date.now()}-${Math.random()}`;
+    store('picture', null);
+    store('wantPicture', { id, at: Date.now() });
+    const found = await until(() => { const got = load('picture', null); return got && got.id === id && got; }, 4000);
+    store('wantPicture', null);
+    store('picture', null);
+    return found;
+  };
+  on(reportButton, 'click', async () => {
+    reportButton.disabled = true;
+    try {
+      say('Gathering everything up...');
+      const editor = storyEditor();
+      const image = await askPicture();
+      const report = {
+        what: 'Story to image test report', version: VERSION, made: new Date().toISOString(),
+        story: editor ? readEditor(editor) : '',
+        passage: chosen ? { name: chosen.name, text: chosen.text } : null,
+        lorebook: lorebookNow(editor),
+        peopleRead: cast,
+        settings: settingsNow(),
+        savedOutfits: load(outfitKey(), {}), savedOutfitsAt: load(outfitAtKey(), {}), ages: load(ageKey(), {}),
+        model: lastAsk, draft,
+        promptNow: draft ? { ...boxes(), text: promptText(), check: lorebookCheck() } : null,
+        lastSent,
+        imagePage: image ? image.page : null,
+        picture: image ? image.data : null,
+      };
+      const token = load('token', '');
+      let text = JSON.stringify(report, null, 1);
+      if (token) text = text.split(token).join('[token removed]');
+      text = text.replace(/pst-[A-Za-z0-9]{10,}/g, '[token removed]');
+      const link = make('a', 'display:none;');
+      link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      const now = new Date();
+      const two = (number) => String(number).padStart(2, '0');
+      link.download = `story-to-image-report-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}.json`;
+      page.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      const missing = [!lastAsk && 'the text model\'s reply, so tap Draft prompt first next time', !report.lorebook && 'the lorebook', !report.picture && 'the picture'].filter(Boolean);
+      say(`Saved to your downloads. It holds your story and lorebook, but not your token.${missing.length ? ` I couldn't get ${missing.join(', or ')}.` : ''}`);
+    } catch (error) {
+      say(`I couldn't make the report (${error && error.name}).`);
+    } finally {
+      reportButton.disabled = false;
+    }
+  });
+  // The image tab's half: the biggest picture on show, shrunk, and what's in the prompt boxes.
+  GM_addValueChangeListener('wantPicture', async (name, before, want) => {
+    if (!onImage() || !want || Date.now() - want.at > 10000) return;
+    let data = null;
+    try {
+      const size = (el) => { const box = el.getBoundingClientRect(); return box.width * box.height; };
+      const [best] = [...page.querySelectorAll('img, canvas')].filter((el) => (el.naturalWidth || el.width) >= 256 && isVisible(el) && (el.tagName === 'CANVAS' || /^(?:blob|data):/.test(el.src))).sort((a, b) => size(b) - size(a));
+      if (best) {
+        const [width, height] = [best.naturalWidth || best.width, best.naturalHeight || best.height];
+        const scale = Math.min(1, 1216 / Math.max(width, height));
+        const copy = page.createElement('canvas');
+        copy.width = Math.round(width * scale);
+        copy.height = Math.round(height * scale);
+        copy.getContext('2d').drawImage(best, 0, 0, copy.width, copy.height);
+        data = copy.toDataURL('image/jpeg', 0.85);
+      }
+    } catch (error) { /* a picture the page won't let go of */ }
+    store('picture', { id: want.id, data, page: look() });
+  });
+
   // ---- Handing over to the image page ----
   // Left where only an image page that has just opened looks, so it can't surprise one opened later.
   const leaveDraft = () => {
@@ -2751,6 +2843,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     showNotice(message);
     notice.children[0].after(link, make('div', 'font-size:13px;line-height:1.4;', 'Right-click it and choose Open Link in Split View. The picture then makes itself. A plain click opens an ordinary tab.'));
   };
+  let lastSent = null;
   let toldNoTab = false; // once is enough while he sorts it out
   const send = async (byItself) => {
     const auto = byItself === true; // a click passes its event here
@@ -2764,6 +2857,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     showOpener();
     rememberOutfits();
     const id = `${Date.now()}-${Math.random()}`;
+    lastSent = { at: Date.now(), ...boxes(), text: promptText() };
     store('sending', { id, auto, style: styleText(), ...boxes(), text: promptText(), at: Date.now() });
     say('Looking for your image tab...');
     await wait(1000);
