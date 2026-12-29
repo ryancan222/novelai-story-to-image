@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.12
+// @version      0.7.13
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.12';
+  const VERSION = '0.7.13';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -534,6 +534,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
         looks: looks.tags,
         weights: looks.weights,
         clothes: readTagLine(line('Clothes')).tags,
+        outfits: [...block.matchAll(/^Outfit:[ \t]*(.+)$/gim)].map((found) => readTagLine(found[1]).tags),
         avoid: [...new Set([...avoid.tags, ...avoid.avoid, ...looks.avoid])].filter((tag) => !looks.tags.includes(tag)),
         notes: line('Notes').replace(/[|{}[\]]|::/g, ' ').replace(/\s+/g, ' ').replace(/[\s.]+$/, '').slice(0, 400),
       }] : [];
@@ -1150,7 +1151,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   };
   // What a person never looks like, from the Avoid line in the lorebook. It goes in their own box, so nobody
   // else loses it. A tag added by hand wins, and nothing is said about a face that's turned away.
-  const AVOID_WEIGHT = -0.5; // gentler than the picture-wide box, as these sit right beside the looks they protect
+  const AVOID_WEIGHT = -1; // the same as the picture-wide box; at -0.5 her forehead still showed
   const AWAY = /\b(?:from behind|facing away|head out of frame)\b/;
   const facesAway = (person) => {
     const shots = shotOptions();
@@ -1925,6 +1926,55 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const COVERS = /\b(?:coat|cardigan|sweater|jumper|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|swimsuit|sportswear|jacket|towel|blanket|sheet)s?$/;
   // Outer layers and scuffs only, for anyone who isn't clearly grown up.
   const MILD = /\b(?:coat|jacket|scarf|hat|gloves?|sleeves?|shoes?|boots?|footwear|socks?|barefoot|dirty|muddy|stained|rumpled|wrinkled)\b/;
+  // The image model knows a turtleneck dress and a ribbed dress, not a ribbed red polo-neck dress, so
+  // knitwear described the British way is split into tags it does know.
+  const KNIT = /\b(?:(?:polo|roll|turtle)[ -]?neck(?:ed)?|ribbed|(?:cable[ -]|chunky[ -])?knit(?:ted)?|jumper|sweater|wool(?:len|ly)?)\b/i;
+  const knitTags = (tags) => {
+    const out = tags.flatMap((tag) => {
+      const plain = tag.toLowerCase().replace(/\b(?:polo|roll|turtle)[ -]?neck(?:ed)?\b(?! shirt)/g, 'turtleneck').replace(/\b(?:jumper|pullover)\b/g, 'sweater');
+      const head = (plain.match(/\b(dress|sweater)$/) || (/\bturtleneck$/.test(plain) ? ['', 'sweater'] : []))[1];
+      if (!head || !KNIT.test(tag) || plain === 'ribbed dress' || plain === 'turtleneck dress') return [tag];
+      const colour = (COLOURS.reduce((text, [from, to]) => text.replace(from, to), plain).match(/\b(?:black|white|grey|blue|red|green|brown|yellow|pink|purple|orange|beige)\b/) || [])[0];
+      const parts = ['turtleneck', 'ribbed', 'sleeveless', 'short', 'long'].filter((word) => new RegExp(`\\b${word}\\b(?!-)`).test(plain) && !(head === 'sweater' && /short|long/.test(word)));
+      const cut = [...parts.map((word) => `${word} ${head}`), ...(head === 'dress' ? ['sweater dress'] : [])];
+      return colour ? [`${colour} ${head}`, ...cut] : cut.length ? cut : [head];
+    });
+    if (out.includes('turtleneck dress') && !out.some((tag) => /\b(?:silk|satin|latex|leather|lace|velvet)\b/.test(tag))) out.push('sweater dress');
+    return [...new Set(out)];
+  };
+  // "Red dress" alone loses the knit, so the story's own words for that same dress fill it in.
+  const withKnit = (tags, name) => {
+    const out = knitTags(tags);
+    const mine = isMe(name);
+    const theirs = storyNow().split('\n').filter((line) => /^\s*~/.test(line) === mine).join('\n');
+    for (const tag of out) {
+      const [, colour, head] = tag.match(/^(\w+) (dress|sweater)$/) || [];
+      if (!head || !COLOUR_WORD.test(colour) || out.some((other) => other !== tag && other.endsWith(` ${head}`))) continue;
+      const said = [...theirs.matchAll(new RegExp(`((?:[a-z-]+,? ){0,5})${head === 'dress' ? 'dress' : '(?:sweater|jumper|pullover|polo[ -]neck|turtleneck)'}\\b`, 'gi'))].map((found) => found[0])
+        .filter((words) => new RegExp(`\\b${colour}\\b`, 'i').test(words) && KNIT.test(words)).pop();
+      if (!said) continue;
+      const own = said.toLowerCase().replace(/,/g, '').split(/\b(?:a|an|the|my|her|his|and|in|with)\b/).pop().trim();
+      if (own.includes(colour)) return [...new Set([...out, ...knitTags([own]).filter((other) => other.endsWith(` ${head}`))])];
+    }
+    return out;
+  };
+  // An Outfit line in the lorebook is a whole outfit. Once the story names its main garment and one more
+  // piece, the rest comes with it, so the story needn't list every sleeve.
+  const wholeOutfit = (tags, name, onlyNew) => {
+    const { outfits = [] } = (castMember(name) || {}).set || {};
+    for (const whole of outfits) {
+      const main = whole.find((tag) => BODY.test(tag));
+      if (!main || !tags.includes(main) || tags.filter((tag) => whole.includes(tag)).length < 2) continue;
+      const cut = whole.filter((tag) => tag !== main && kindOf(main).test(tag));
+      if (onlyNew && cut.length && cut.every((tag) => tags.includes(tag))) return tags; // filled before, and anything missing since came off
+      const sleeves = tags.some((tag) => /\bsleeves?\b/.test(tag));
+      const rest = whole.filter((tag) => !tags.includes(tag) && !(sleeves && /sleeve/.test(tag))
+        && (kindOf(tag) === kindOf(main) || !tags.some((own) => !whole.includes(own) && kindOf(tag).test(own))));
+      return [...tags, ...rest];
+    }
+    return tags;
+  };
+  const COLOUR_WORD = /^(?:black|white|grey|blue|red|green|brown|yellow|pink|purple|orange|beige)$/;
   // ---- A saved outfit stays on until the story changes it ----
   const BODY = /\b(?:cardigan|sweater|jumper|pullover|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|(?:mini)?skirt|pants|trousers|slacks|chinos|jeans|shorts|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|nightgown|swimsuit|bikini|sportswear|towel)s?$/;
   const OUTER = /\b(?:coat|jacket|blazer|scarf|hat|gloves?)$/;
@@ -1960,7 +2010,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const keepOutfit = (person, outfit, everyday) => {
     const name = outfitName(person.name);
-    const saved = load(outfitKey(), {})[name] || [];
+    const saved = wholeOutfit(withKnit(load(outfitKey(), {})[name] || [], person.name), person.name, true);
     if (!saved.length) return outfit;
     const story = storyNow();
     const at = load(outfitAtKey(), {})[name];
@@ -1983,7 +2033,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const items = (sameName(states, person.name) || {}).items || [];
     const gone = items.filter(([, state]) => state === 'off').map(([garment]) => garment);
     const altered = items.map(([, state]) => state).filter((state) => state !== 'off');
-    const outfit = keepOutfit(person, sameName(outfits, person.name) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
+    const said = sameName(outfits, person.name);
+    const outfit = keepOutfit(person, (said && { ...said, tags: wholeOutfit(withKnit(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
     if (!outfit) return person;
     // The usual clothes go in only when nothing else is said, and only what's still on.
     const usual = outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
@@ -2356,7 +2407,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     frameMode.value = load('framing', load('shuffle', true) ? 'scene' : 'off');
     keepOutBox.value = load('keepOut', '');
     pushBox.value = load('push', '1.3');
-    looksBox.value = load('looksPush', '0.8');
+    looksBox.value = load('looksPush', '1');
     shotPushBox.value = load('shotPush', '1.5');
     choose(choices[0] || null);
   };
