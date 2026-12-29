@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.10
+// @version      0.7.12
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.10';
+  const VERSION = '0.7.12';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -51,7 +51,7 @@
   const page = document;
   // Violentmonkey can lose a setting around an update, so NovelAI's own storage in this browser holds a
   // second copy, and that copy is read first. The token and the story's text are never copied there.
-  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt)$|^(?:outfits|outfitAt|ages|book):/;
+  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept)$|^(?:outfits|outfitAt|ages|book):/;
   const copyOf = (key) => `story-to-image:${key}`;
   const store = (key, value) => {
     GM_setValue(key, value);
@@ -507,17 +507,35 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
 
   // An "Image tags" entry holds ready-made tags for each character. It has no keys,
   // so the story model never sees it.
+  // NovelAI's emphasis, 1.3::tags::, can sit in a line of tags. The number comes off and is kept beside
+  // them, and tags under a negative number belong with the ones to avoid.
+  const readTagLine = (text) => {
+    const weights = {};
+    const avoid = [];
+    const rest = text.replace(/(-?\d*\.?\d+)::(.*?)(?:::|$)/g, (all, number, inside) => {
+      const tags = splitTags(inside);
+      if (+number < 0) { avoid.push(...tags); return ','; }
+      for (const tag of tags) weights[tag] = +number;
+      return `,${inside},`;
+    });
+    return { tags: splitTags(rest), weights, avoid };
+  };
   const readImageTags = (entries) => [...(entries || [])]
     .filter((entry) => entry.enabled !== false && /^Type:\s*Image tags\s*$/im.test(String(entry.text || '')))
     .flatMap((entry) => String(entry.text).split(/\n\s*\n/)).flatMap((block) => {
       const line = (name) => (block.match(new RegExp(`^${name}:[ \\t]*(.+)$`, 'im')) || [0, ''])[1].trim();
       const kind = line('Kind').toLowerCase();
+      const looks = readTagLine(line('Looks'));
+      const avoid = readTagLine(line('Avoid'));
       return line('Name') ? [{
         name: line('Name'),
         kind: /^(?:girl|boy|other)$/.test(kind) ? kind : '',
         age: readAge(line('Age')),
-        looks: splitTags(line('Looks')),
-        clothes: splitTags(line('Clothes')),
+        looks: looks.tags,
+        weights: looks.weights,
+        clothes: readTagLine(line('Clothes')).tags,
+        avoid: [...new Set([...avoid.tags, ...avoid.avoid, ...looks.avoid])].filter((tag) => !looks.tags.includes(tag)),
+        notes: line('Notes').replace(/[|{}[\]]|::/g, ' ').replace(/\s+/g, ' ').replace(/[\s.]+$/, '').slice(0, 400),
       }] : [];
     });
   const sameName = (list, name) => {
@@ -1114,7 +1132,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const decent = (person) => (isYoung(person) ? { ...person, tags: person.tags.filter((tag) => !SEXUAL.test(tag) && !REVEALING.test(tag)) } : person);
   // The reason this picture can't be made, or nothing. It reads the prompt exactly as it would be sent.
   const youngProblem = () => {
-    const text = promptText().replace(/-1::[^:]*::/g, ' ');
+    const text = promptText().replace(/-\d*\.?\d+::[^:]*::/g, ' ');
     const drawn = draft ? draft.people : cast.filter((person) => person.on);
     const me = meBox.value.trim();
     const young = [...drawn, ...(draft ? childHere : []), ...(me ? [{ name: me }] : [])].filter(isYoung);
@@ -1130,6 +1148,26 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     if (sheet.style.display === 'none') showNotice(problem);
     return true;
   };
+  // What a person never looks like, from the Avoid line in the lorebook. It goes in their own box, so nobody
+  // else loses it. A tag added by hand wins, and nothing is said about a face that's turned away.
+  const AVOID_WEIGHT = -0.5; // gentler than the picture-wide box, as these sit right beside the looks they protect
+  const AWAY = /\b(?:from behind|facing away|head out of frame)\b/;
+  const facesAway = (person) => {
+    const shots = shotOptions();
+    return !!person.shadow || person.tags.some((tag) => AWAY.test(tag)) || (shots.length > 0 && shots.every((shot) => AWAY.test(shot)));
+  };
+  // A sentence of fixed looks that tags can't say, word for word.
+  const notesFor = (person) => {
+    const { notes = '' } = (castMember(person.name) || {}).set || {};
+    if (!notes || facesAway(person) && FACIAL.test(notes)) return '';
+    return isYoung(person) && (SEXUAL.test(notes) || REVEALING.test(notes)) ? '' : notes;
+  };
+  const avoidFor = (person) => {
+    const { avoid = [] } = (castMember(person.name) || {}).set || {};
+    if (person.shadow || !avoid.length) return [];
+    const away = facesAway(person);
+    return avoid.filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
+  };
   const personText = (someone, withKind) => {
     const person = decent(someone);
     const age = ageOf(person);
@@ -1142,10 +1180,15 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const soft = looks.filter(outOfShot);
     const calm = Math.min(1.5, Math.max(0.3, +looksBox.value || 1));
     const weigh = (tags, weight) => (tags.length && weight !== 1 ? `${weight}::${tags.join(', ')} ::` : tags.join(', '));
+    const { weights = {} } = (castMember(person.name) || {}).set || {};
+    const byWeight = (tags) => [...new Set(tags.map((tag) => weights[tag] || 1))].map((own) => weigh(tags.filter((tag) => (weights[tag] || 1) === own), +(own * calm).toFixed(2)));
+    const avoid = avoidFor(person);
     const rest = person.tags.filter((tag) => !looks.includes(tag) && !hiddenSomewhere(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !(age && AGED.test(tag)) && !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
     const strong = join([...ageTags, ...clothes.filter((tag) => !quietGarment(tag))]);
     const push = Math.min(2, Math.max(1, +pushBox.value || 1));
-    return join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, weigh(looks.filter((tag) => !soft.includes(tag)), calm), ...rest, weigh([...clothes.filter(quietGarment), ...soft], Math.min(0.5, calm)), person.shadow && '-1::face, eyes, looking at viewer ::']);
+    const notes = notesFor(person);
+    const tags = join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, ...byWeight(looks.filter((tag) => !soft.includes(tag))), ...rest, weigh([...clothes.filter(quietGarment), ...soft], Math.min(0.5, calm)), person.shadow && '-1::face, eyes, looking at viewer ::', avoid.length && `${AVOID_WEIGHT}::${avoid.join(', ')} ::`]);
+    return [tags, notes].filter(Boolean).join('. ');
   };
   // The outfit of the last picture used, so an invented dress stays the same dress.
   const outfitKey = () => `outfits:${storyKey()}`;
@@ -1265,7 +1308,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const never = draft ? everyTag().filter((tag) => shots.every((shot, i) => cutOff(i, tag))) : [];
     const some = draft ? everyTag().filter((tag) => hiddenSomewhere(tag) && !never.includes(tag)) : [];
     const quiet = draft ? draft.people.flatMap((person) => [...wornBy(person).filter(quietGarment), ...looksOf(person).filter(outOfShot)]) : [];
-    cropNote.textContent = [quiet.length && `Turned right down, as the shot can't show them: ${quiet.join(', ')}.`, never.length && `Out of frame, so left out: ${never.join(', ')}.`, some.length && `Only in the shots that show it: ${some.join(', ')}.`].filter(Boolean).join(' ');
+    const kept = draft ? draft.people.map((person) => [person.name, avoidFor(person)]).filter(([, tags]) => tags.length) : [];
+    cropNote.textContent = [...kept.map(([name, tags]) => `Kept out of ${name}'s box: ${tags.join(', ')}.`), quiet.length && `Turned right down, as the shot can't show them: ${quiet.join(', ')}.`, never.length && `Out of frame, so left out: ${never.join(', ')}.`, some.length && `Only in the shots that show it: ${some.join(', ')}.`].filter(Boolean).join(' ');
     folds.camera.hint(field(shotBox).replace(/\|\|/g, ''));
     folds.summary.hint(summaryBox.value.trim());
     folds.story.hint(sceneBox.value.trim());
@@ -2191,9 +2235,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       outfitNote = '';
       const polish = (person) => {
         const known = castMember(person.name);
-        const { looks = [], clothes = [] } = (known && known.set) || {};
+        const { looks = [], clothes = [], avoid = [] } = (known && known.set) || {};
         const isSet = (tag) => looks.includes(tag) || clothes.includes(tag);
-        const checked = checkTags(person.tags.filter((tag) => !isSet(tag)), list, ageOf(person));
+        // The model doesn't get to give them something they never have.
+        const never = new Set(avoid.flatMap((tag) => [tag, list.exact(tag)]));
+        const checked = checkTags(person.tags.filter((tag) => !isSet(tag) && !never.has(tag) && !never.has(list.exact(tag))), list, ageOf(person));
         const tags = person.tags.filter((tag) => isSet(tag));
         const worn = person.worn ? [...person.worn, ...checkTags(person.worn, list).tags] : [];
         return { name: person.name, from: person.from, bare: person.bare, state: person.state, worn, ...checked, tags: [...new Set([...checked.tags.filter((tag) => PEOPLE.test(tag)), ...tags, ...checked.tags])] };
@@ -2821,15 +2867,112 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
 
   // ---- Knowing our own prompts, and tapping Generate ----
-  const tagSet = (text) => new Set(text.toLowerCase().replace(/-?[\d.]+::|::|[|{}[\]]/g, ',').split(',').map((part) => part.trim()).filter(Boolean));
-  // A prompt this script wrote earlier, even if he changed a few tags since.
-  const weWrote = (text) => {
-    const now = tagSet(text);
-    if (/(?:^|[\s,|])-?\d+(?:\.\d+)?::[^:]+ ::/.test(text)) return true; // our own way of writing weights
-    return !!now.size && [load('lastFilled', ''), ...load('filled', [])].filter(Boolean).some((old) => {
-      const before = tagSet(old);
-      return old === text || (now.size >= 4 && [...now].filter((tag) => before.has(tag)).length >= now.size * 0.6);
+  const plain = (text) => squash(text).toLowerCase();
+  const listOf = (key) => { const list = load(key, []); return Array.isArray(list) ? list : []; };
+  // Only word for word. One tag changed by hand makes it his.
+  const weWrote = (text) => [load('lastFilled', ''), ...listOf('filled')].some((old) => old && plain(old) === plain(text));
+  const weWroteBox = (text) => /^(?:girl|boy|other)?,?$/.test(plain(text)) || listOf('filledBoxes').some((old) => plain(old) === plain(text));
+
+  // ---- Looking after a prompt he typed or changed himself ----
+  // The editor in a character box, or nothing when the box is folded up.
+  const boxEditor = (title, titles) => {
+    for (let area = title.parentElement; area && area !== page.body; area = area.parentElement) {
+      if (titles.filter((other) => area.contains(other)).length > 1) return null;
+      const el = [...area.querySelectorAll(EDITOR)].find((found) => found !== promptEditor() && isVisible(found));
+      if (el) return el;
+    }
+    return null;
+  };
+  let lastLook = null; // the prompt and boxes as last seen, since the panel folds away after a picture
+  let writing = false; // this script is the one changing the boxes
+  let handAt = -Infinity; // he typed in a prompt or box on this page
+  let filledAt = -Infinity;
+  let his = false; // what's in the boxes was changed here by him, not just found when the page opened
+  on(page, 'beforeinput', (event) => {
+    if (onImage() && !writing && event.isTrusted && event.target.closest && event.target.closest(EDITOR)) { handAt = Date.now(); his = true; }
+  }, true);
+  const look = () => {
+    const el = promptEditor();
+    if (!el) {
+      const folded = page.querySelector(EDITOR);
+      return lastLook || { main: folded ? squash(readEditor(folded)) : '', boxes: [] };
+    }
+    const titles = heading() || !lastLook ? boxTitles() : null;
+    const before = lastLook ? lastLook.boxes : [];
+    const boxes = !titles ? before : titles.map((title, i) => {
+      const editor = boxEditor(title, titles);
+      return editor ? squash(readEditor(editor)) : titles.length === before.length ? before[i] : null; // null can't be read
     });
+    lastLook = { main: squash(readEditor(el)), boxes };
+    return lastLook;
+  };
+  const changedByHim = ({ main, boxes }) => !!main && !weWrote(main) || boxes.some((text) => (text === null ? handAt > filledAt : !weWroteBox(text)));
+  // Whether everything in one prompt is still there in another.
+  const holds = (now, old) => plain(now.main) === plain(old.main) && now.boxes.length >= old.boxes.length
+    && old.boxes.every((text) => text === null || now.boxes.some((other) => other === null || plain(other) === plain(text)));
+  const KEPT_HERE = 'story-to-image-kept'; // marks this tab as the one the copy came from
+  const keep = (what) => {
+    const kept = load('kept', null);
+    if (!kept || kept.main !== what.main || kept.boxes.join('\n') !== what.boxes.join('\n')) store('kept', { ...what, at: Date.now() });
+    sessionStorage.setItem(KEPT_HERE, '1');
+  };
+  const putBack = async (kept) => {
+    if (writing) return;
+    writing = true;
+    try {
+      const boxes = kept.boxes.filter(Boolean);
+      showWhisper('Putting it back...');
+      const copies = [['Copy prompt', () => copyText(kept.main)], ...boxes.map((text, i) => [`Copy box ${i + 1}`, () => copyText(text)])];
+      const again = ['Try again', () => putBack(kept)];
+      if ((!promptEditor() || boxes.length && !heading()) && !await openPanel()) {
+        showNotice('Open the Prompt tab so you can see the prompt and Character Prompts, then tap Try again.', [again, ...copies]);
+        return;
+      }
+      let ok = await clearBoxes() && (kept.main ? await writeInto(promptEditor, kept.main) : true);
+      for (const text of boxes) {
+        ok = ok && await addBox({ kind: /\bgirl\b/i.test(text) ? 'Female' : /\bboy\b/i.test(text) ? 'Male' : 'Other', text }).catch(() => false);
+      }
+      his = true;
+      if (ok) showWhisper('Your prompt is back', 4000);
+      else showNotice('It wouldn\'t all go back in. Try again, or copy each part and paste it in yourself.', [again, ...copies]);
+    } finally {
+      writing = false;
+      look();
+    }
+  };
+  // Goes on the message already showing, if there is one, so neither hides the other.
+  const offerBack = (kept, message) => {
+    const button = ['Put it back', () => putBack(kept)];
+    if (notice.style.display === 'none') { showNotice(message, [button]); return; }
+    const extra = make('button', BUTTON, button[0]);
+    on(extra, 'click', button[1]);
+    notice.children[1].prepend(extra);
+  };
+  let promptSince = 0;
+  let checkedKept = false;
+  let lastSign = '';
+  const guardPrompt = () => {
+    if (writing || filling || !promptEditor()) return;
+    promptSince = promptSince || Date.now();
+    if (Date.now() - promptSince < 4000) { look(); return; } // NovelAI may still be putting its own copy back
+    const sign = [...page.querySelectorAll(EDITOR)].map(readEditor).join('\n\n');
+    if (checkedKept && sign === lastSign) return; // looking properly is slow, so only after a change
+    lastSign = sign;
+    const before = lastLook;
+    const now = look();
+    if (!checkedKept) {
+      checkedKept = true;
+      const kept = sessionStorage.getItem(KEPT_HERE) && load('kept', null);
+      if (kept && !his) {
+        if (holds(now, kept)) his = true;
+        else {
+          sessionStorage.removeItem(KEPT_HERE);
+          offerBack(kept, 'The prompt you had here went when the page reloaded. I kept a copy.');
+          return;
+        }
+      }
+    } else if (before && before.main !== now.main) his = true; // pasted, imported or picked from a list
+    if (his && changedByHim(now)) keep(now);
   };
   const generateButton = () => [...page.querySelectorAll(BUTTONS)].find((el) => /^(?:\d+\s*)?generate(?=\s*(?:\d|images?|$))/i.test(el.textContent.trim()) && !el.closest(`#${HOST_ID}`) && isVisible(el));
   const isReady = (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
@@ -2868,7 +3011,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const bar = generateButton();
     if (panelOpen() || !bar) return panelOpen();
     const hidden = page.querySelector(EDITOR);
-    const starts = [hidden ? readEditor(hidden) : '', load('lastFilled', ''), ...load('filled', [])].map((text) => squash(text).slice(0, 16)).filter((text) => text.length > 5);
+    const starts = [hidden ? readEditor(hidden) : '', load('lastFilled', ''), ...listOf('filled')].map((text) => squash(text).slice(0, 16)).filter((text) => text.length > 5);
     const top = bar.getBoundingClientRect().top;
     const line = labelled((text) => starts.some((start) => squash(text).startsWith(start))).find((el) => {
       const box = el.getBoundingClientRect();
@@ -2879,7 +3022,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return false;
   };
 
-  const fill = async ({ id = '', text, base = text, people = [], style = '', auto = false }) => {
+  const fillPage = async ({ id = '', text, base = text, people = [], style = '', auto = false }) => {
     if (people.length && !heading() && !await openPanel()) {
       showNotice('Pull the prompt panel up so you can see Character Prompts, then tap Carry on.', [['Carry on', () => fill({ id, text, base, people, style, auto })], copyChoice(text)]);
       return;
@@ -2894,7 +3037,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       return;
     }
     store('lastFilled', squash(base));
-    store('filled', [squash(base), ...load('filled', []).filter((old) => old !== squash(base))].slice(0, 12));
+    store('filled', [squash(base), ...listOf('filled').filter((old) => old !== squash(base))].slice(0, 12));
+    const boxTexts = people.map((person) => squash(person.text));
+    store('filledBoxes', [...boxTexts, ...listOf('filledBoxes').filter((old) => !boxTexts.includes(old))].slice(0, 40));
     for (const [i, person] of people.entries()) {
       if (!await addBox(person).catch(() => false)) {
         const rest = people.slice(i).map((item) => [`Copy ${item.kind.toLowerCase()}`, () => copyText(item.text)]);
@@ -2902,6 +3047,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         return;
       }
     }
+    doneWriting();
     const done = `Your prompt is in${people.length ? `, with ${people.length} character ${people.length > 1 ? 'boxes' : 'box'}` : ''}${style ? ' and your art style' : ''}.`;
     if (id && (auto || load('generate', true))) {
       await wait(600); // lets the page take in the last box
@@ -2910,11 +3056,34 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     showWhisper('Filled in, ready to generate', 4000);
   };
+  const doneWriting = () => {
+    writing = false;
+    filledAt = Date.now();
+    his = false;
+    lastLook = null;
+    look();
+  };
+  let replaced = null;
+  const fill = async (job) => {
+    const now = look();
+    // On a second try the page is half cleared, and the copy from the first try is the whole one.
+    if (!replaced && changedByHim(now)) { keep(now); replaced = now; }
+    writing = true;
+    try {
+      await fillPage(job);
+    } finally {
+      if (writing) doneWriting();
+      if (replaced) {
+        offerBack(replaced, 'Your new prompt is in. I kept a copy of the one it replaced.');
+        if (weWrote(look().main)) { replaced = null; sessionStorage.removeItem(KEPT_HERE); }
+      }
+    }
+  };
 
   const openedAt = Date.now();
   let filling = false;
   const takePending = async () => {
-    if (!onImage() || filling || page.visibilityState !== 'visible') return;
+    if (!onImage() || filling || writing || page.visibilityState !== 'visible') return;
     const left = Date.now() - openedAt < 60000 ? load('left', null) : null;
     const handed = left && Date.now() - left.at < 60000 ? left : null;
     const pending = load('sending', null) || handed || load('pending', null); // 'pending' comes from a story tab older than 0.6.23
@@ -2939,10 +3108,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         return;
       }
       const current = squash(readEditor(el));
-      // Only a prompt somebody typed is worth asking about. Ours, and the boxes with it, just go.
-      const theirs = current && !weWrote(current);
+      // Only a prompt he typed or changed is worth asking about. Ours, and the boxes with it, just go.
+      const theirs = changedByHim(look());
       if (theirs || (!current && boxTitles().length)) {
-        showNotice(boxTitles().length ? 'There\'s already a prompt and character boxes here. Replace them all?' : 'There\'s already a prompt in the box.', [['Replace it', go], copyChoice(text)]);
+        showNotice(boxTitles().length ? 'There\'s a prompt and character boxes here that I didn\'t write, or that you\'ve changed. Replace them all? I\'ll keep a copy.' : 'There\'s a prompt here that I didn\'t write, or that you\'ve changed. Replace it? I\'ll keep a copy.', [['Replace it', go], copyChoice(text)]);
         return;
       }
       await fill(pending);
@@ -2974,13 +3143,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   let quietText = '';
   let quietSince = 0;
   // Pictures not saved yet would be lost in a reload, and so would half-typed words.
+  const hasPictures = () => [...page.querySelectorAll('img, canvas')].some((el) => (el.naturalWidth || el.width) >= 256 && (el.tagName === 'CANVAS' || /^(?:blob|data):/.test(el.src)));
+  const promptAtRisk = () => handAt > 0 || changedByHim(look());
   const safeToReload = () => {
-    if (onImage()) {
-      return !filling && Date.now() - generatedAt > 90000 && ![...page.querySelectorAll('img, canvas')].some((el) => (el.naturalWidth || el.width) >= 256 && (el.tagName === 'CANVAS' || /^(?:blob|data):/.test(el.src)));
-    }
+    if (onImage()) return !filling && !writing && Date.now() - generatedAt > 90000 && !hasPictures() && !promptAtRisk();
     const text = trackedEditor ? readEditor(trackedEditor) : '';
     if (text !== quietText || !quietSince) { quietText = text; quietSince = Date.now(); }
     return sheet.style.display === 'none' && untouched || sheet.style.display === 'none' && Date.now() - quietSince > 8000 && Date.now() - typedAt > 8000;
+  };
+  const atRisk = () => (!promptAtRisk() ? 'pictures you may not have saved.' : `${hasPictures() ? 'pictures you may not have saved, and ' : ''}a prompt you typed or changed. If you tap Reload, I'll keep a copy of the prompt and character boxes, but not the undesired content.`);
+  const reloadPage = () => {
+    if (onImage() && changedByHim(look())) keep(look());
+    location.reload();
   };
   let toldVersion = '';
   const checkVersion = () => {
@@ -2997,7 +3171,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (tried) {
       showNotice(`Version ${latest} is installed, but reloading this tab still gives ${VERSION}. Open a fresh tab, then close this one.`, [['Open a fresh tab', () => GM_openInTab(location.href, { active: true })]]);
     } else {
-      showNotice(`Version ${latest} is installed. I haven't reloaded this tab because it has pictures you may not have saved.`, [['Reload', () => { sessionStorage.setItem('story-to-image-reload', latest); location.reload(); }]]);
+      showNotice(`Version ${latest} is installed. I haven't reloaded this tab because it has ${atRisk()}`, [['Reload', () => { sessionStorage.setItem('story-to-image-reload', latest); reloadPage(); }]]);
     }
   };
   // An open tab can't see that Violentmonkey has a new version, so it asks GitHub for the
@@ -3086,14 +3260,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const tooSoon = probed && !newer(probed, VERSION);
     const again = () => {
       sessionStorage.setItem(WAITING, JSON.stringify({ ...waiting, tries: waiting.tries + 1 }));
-      location.reload();
+      reloadPage();
     };
     if (!tooSoon && waiting.tries < FETCH_TIME.length) {
       if (minutes < FETCH_TIME[waiting.tries]) return;
       if (safeToReload()) again();
       else if (onImage() && toldWaiting !== waiting.version) {
         toldWaiting = waiting.version;
-        showNotice(`Version ${waiting.version} is out. I haven't reloaded this tab because it has pictures you may not have saved.`, [['Reload', again]]);
+        showNotice(`Version ${waiting.version} is out. I haven't reloaded this tab because it has ${atRisk()}`, [['Reload', again]]);
       }
     } else if (toldWaiting !== waiting.version && minutes >= FETCH_TIME[FETCH_TIME.length - 1] + 1) {
       toldWaiting = waiting.version;
@@ -3117,6 +3291,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       ['story', () => onStory() && followStory()],
       ['place', placeOpener],
       ['image', () => onImage() && takePending()],
+      ['guard', () => onImage() && guardPrompt()],
       ['version', checkVersion],
       ['reload', awaitVersion],
       ['draft', autoDraft],
