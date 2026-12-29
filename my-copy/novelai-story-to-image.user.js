@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.22
+// @version      0.7.23
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.22';
+  const VERSION = '0.7.23';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -301,8 +301,18 @@ Things: car, seatbelt, steering wheel, windshield, car seat, broken glass, smoke
 Effects: lens flare, light rays, shadow, reflection, light particles, speed lines, motion blur, bokeh`;
 
   // Scenes often move on. Their last few sentences are where things stand now.
+  // "By dawn she had put on her armour" starts a new scene, and whatever came before it is over.
+  const PART_OF_DAY = '(?:dawn|daybreak|sunrise|(?:mid)?morning|noon|midday|(?:mid)?afternoon|teatime|dusk|sunset|nightfall|evening|night|midnight|day|week|weekend|month|year|spring|summer|autumn|winter)';
+  const NEW_SCENE = new RegExp(`^\\W*(?:(?:by|at) (?:the (?:next|following) )?${PART_OF_DAY}\\b|(?:on |by )?the (?:next|following) ${PART_OF_DAY}\\b|(?:later )?that (?:same )?${PART_OF_DAY}\\b|(?:(?:about|almost|nearly|some|just|barely|less than|more than) )?(?:(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|twenty|thirty|half an|a few|a couple of|several|many|some) )?(?:minutes?|hours?|days?|nights?|weeks?|months?|years?) (?:later|after(?:wards)?|passed|went by)\\b|(?:much |a little |sometime )?later\\b|meanwhile\\b)`, 'i');
   const splitScene = (scene) => {
     const sentences = scene.match(/[^.!?]+[.!?]*\s*/g) || [scene];
+    for (let i = sentences.length - 1; i > 0; i -= 1) {
+      const rest = sentences.slice(i).join('').trim();
+      if (NEW_SCENE.test(sentences[i]) && rest.length >= 80) {
+        const [more, moment] = splitScene(rest);
+        return [`${sentences.slice(0, i).join('').trim()} ${more}`.trim(), moment];
+      }
+    }
     let from = sentences.length;
     let size = 0;
     while (from > 0 && size < 450) { from -= 1; size += sentences[from].length; }
