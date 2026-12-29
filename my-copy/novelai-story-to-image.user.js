@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.7
+// @version      0.7.8
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.7';
+  const VERSION = '0.7.8';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -332,13 +332,13 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const moods = [...before.matchAll(/^[ \t]*Mood:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({ name, tags: splitTags(list) }));
     const earlier = tidy(facts[facts.length - 1], false).replace(/^none\W*$/i, '');
     const text = whole.slice(Math.max(0, tagsAt)).replace(/^\s*Tags:/i, '');
-    const view = (text.match(/^\s*View:\s*(pov|camera)\b/im) || [])[1];
-    const shots = [...text.matchAll(/^[ \t]*Shot\s*(pov|camera)?[^:=\n]*:(?:([^=\n]*)=)?(.*)$/gim)]
+    const view = (text.match(/^\s*View:\s*(pov|camera|together)\b/im) || [])[1];
+    const shots = [...text.matchAll(/^[ \t]*Shot\s*(pov|camera|together)?[^:=\n]*:(?:([^=\n]*)=)?(.*)$/gim)]
       .map(([, kind, why, line]) => {
         const part = (name) => (line.match(new RegExp(`\\b${name}:((?:(?!\\b(?:face|hides):).)*)`, 'i')) || [])[1] || '';
         const list = line.split(/[;,.]?\s*\b(?:face|hides):/i)[0];
         const [face, hides] = [part('face').replace(/[;.\s]+$/, ''), part('hides')];
-        return { pov: /pov/i.test(kind || ''), why: tidy(why || '', false).replace(/[.\s]+$/, ''), tags: splitTags(list), noFace: /^\s*(?:hidden|none|not visible|n\/a)\b/i.test(face), face: splitTags(face).filter((tag) => !/^(?:hidden|none|not visible|n\/a)\b/.test(tag)), hides: splitTags(hides).filter((tag) => tag !== 'none') };
+        return { pov: /pov/i.test(kind || ''), both: /together/i.test(kind || ''), why: tidy(why || '', false).replace(/[.\s]+$/, ''), tags: splitTags(list), noFace: /^\s*(?:hidden|none|not visible|n\/a)\b/i.test(face), face: splitTags(face).filter((tag) => !/^(?:hidden|none|not visible|n\/a)\b/.test(tag)), hides: splitTags(hides).filter((tag) => tag !== 'none') };
       }).filter((shot) => shot.tags.length);
     const [shared, ...lines] = text.replace(/^[ \t]*(?:View\b|Shot\b[^:=\n]*):.*$/gim, '').split(/^\s*Character[^:\n]*:/im);
     const [head, ...rest] = shared.split(/\bSummary:/i);
@@ -353,7 +353,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       earlier,
       outfits,
       shots,
-      view: view && { pov: 'pov', camera: 'out' }[view.toLowerCase()],
+      view: view && { pov: 'pov', camera: 'out', together: 'with' }[view.toLowerCase()],
       tags: splitTags(tags),
       details: splitTags(details).filter((tag) => !/^(?:none|n\/a|nothing)$/.test(tag)).slice(0, 3),
       summary: tidy(rest.join(' ').split(/\n\s*(?:Tags|Details):/i)[0], true),
@@ -385,7 +385,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
         data: JSON.stringify({
           model: TEXT_MODEL,
           prompt: modelPrompt(scene, earlier, looks, extra, matches),
-          max_tokens: 1800,
+          max_tokens: 2000,
           temperature: 0.5,
           top_p: 0.95,
           stop: ['<|user|>', '<|endoftext|>'],
@@ -930,7 +930,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   versionLine.append(make('span', '', `Version ${VERSION}${MY_COPY ? ', your copy' : ''}`), updateButton, updateText);
   const meBox = make('input', FIELD);
   const meMode = make('select', FIELD);
-  for (const [value, text] of [['auto', 'Let the story decide'], ['mix', 'Random each time'], ['pov', 'Always my point of view'], ['out', 'Always a camera shot, without me'], ['in', 'Always a camera shot, with me in it']]) {
+  for (const [value, text] of [['auto', 'Let the story decide'], ['mix', 'Random each time'], ['pov', 'Always my point of view'], ['out', 'Always a camera shot, without me'], ['with', 'Always both of us, with my face hidden'], ['in', 'Always a camera shot, with me and my face in it']]) {
     const option = make('option', '', text);
     option.value = value;
     meMode.append(option);
@@ -1009,11 +1009,11 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const shotWhy = make('div', '');
   const cropNote = make('div', '');
   const viewRow = make('div', 'display:flex;');
-  const viewButtons = [['pov', 'My view'], ['out', 'Camera shot']].map(([view, text], i) => {
+  const viewButtons = [['pov', 'My view'], ['out', 'Camera shot'], ['with', 'Both of us']].map(([view, text], i) => {
     const el = make('button', '', text);
     on(el, 'click', () => switchView(view));
     viewRow.append(el);
-    return { el, view, corners: i ? '0 10px 10px 0' : '10px 0 0 10px' };
+    return { el, view, corners: ['10px 0 0 10px', '0', '0 10px 10px 0'][i] };
   });
   const memory = make('div', 'white-space:pre-wrap;');
   draftBox.append(groups, section('camera', 'Camera', true, viewRow, shotRow, shotWhy, cropNote), section('summary', 'Summary', false, summaryBox), section('notes', 'What it took from the story', false, memory),
@@ -1026,14 +1026,23 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const detailsButton = make('button', BUTTON + DARK, 'Copy details');
   const newTabButton = make('button', `${BUTTON + DARK}display:none;`, 'Open a new one');
   const sendRow = make('div', 'display:flex;gap:8px;');
-  sendRow.append(sendButton, closeButton);
+  sendRow.append(sendButton);
+  if (!DESKTOP) sendRow.append(closeButton);
+  // On a computer it closes from the top left corner, like NovelAI's own side panel.
+  const caret = make('button', 'flex:none;display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:0;background:none;color:#fff;cursor:pointer;');
+  caret.append(drawing(['M8 4.5v15l8.5-7.5z', true]));
+  caret.title = 'Close';
+  caret.setAttribute('aria-label', 'Close panel');
+  const topRow = make('div', 'flex:none;display:flex;align-items:center;gap:6px;padding:8px 14px 8px 4px;');
   bar.append(status, newTabButton, sendRow);
   const tools = make('div', ROW);
   tools.append(copyButton, detailsButton, bookButton, tokenButton, bookFile);
-  body.append(draftButton, draftBox,
+  if (DESKTOP) topRow.append(caret, draftButton); else body.append(draftButton);
+  body.append(draftBox,
     section('story', 'Story passage', false, sources, sceneBox, speechLabel, castRow, storyButton),
     section('style', 'Artist and style', false, make('div', '', 'Artist'), artistRow, artistAddRow, styleLabel, styleBox),
     settings, rules, section('tools', 'Copy, token and updates', false, tools, tokenRow, size, versionLine));
+  if (DESKTOP) sheet.append(topRow);
   sheet.append(body, bar);
 
   const notice = make('div', `position:fixed;right:10px;${DESKTOP ? 'top:132px;width:min(380px,calc(100% - 48px));' : 'left:10px;top:10px;'}display:none;flex-direction:column;gap:10px;padding:14px;border-radius:12px;background:#13152c;color:#fff;font:15px sans-serif;box-shadow:0 2px 14px #000a;`);
@@ -1120,7 +1129,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const rest = person.tags.filter((tag) => !looks.includes(tag) && !hiddenSomewhere(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !(age && AGED.test(tag)) && !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
     const strong = join([...ageTags, ...clothes.filter((tag) => !quietGarment(tag))]);
     const push = Math.min(2, Math.max(1, +pushBox.value || 1));
-    return join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, weigh(looks.filter((tag) => !soft.includes(tag)), calm), ...rest, weigh([...clothes.filter(quietGarment), ...soft], Math.min(0.5, calm))]);
+    return join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, weigh(looks.filter((tag) => !soft.includes(tag)), calm), ...rest, weigh([...clothes.filter(quietGarment), ...soft], Math.min(0.5, calm)), person.shadow && '-1::face, eyes, looking at viewer ::']);
   };
   // The outfit of the last picture used, so an invented dress stays the same dress.
   const outfitKey = () => `outfits:${storyKey()}`;
@@ -1334,7 +1343,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     copyButton.textContent = draft ? 'Copy prompt' : 'Copy story text';
     if (draft) {
       for (const { el, view, corners } of viewButtons) {
-        const active = (draft.view === 'pov') === (view === 'pov');
+        const active = view === (draft.view === 'in' ? 'out' : draft.view);
         el.style.cssText = `${BUTTON}flex:1;border-radius:${corners};${active ? '' : DARK}`;
         el.setAttribute('aria-pressed', String(active));
       }
@@ -1354,6 +1363,10 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const FRAMING_WORDS = /\b(?:shot|angle|close-?up|framing|camera|perspective)\b|\bview$|\bblurr(?:y|ed)\b/;
   const framing = () => frameMode.value;
   let lastFraming = '';
+  const shotsFor = (view) => {
+    const both = view === 'with' ? draft.shots.filter((shot) => shot.both) : [];
+    return both.length ? both : draft.shots.filter((shot) => !shot.both && shot.pov === (view === 'pov'));
+  };
   // The draft's own shots for this view, strongest first. Another shot steps through them.
   const nextShot = () => {
     draft.hides = [];
@@ -1362,7 +1375,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const pov = draft.view === 'pov';
     const child = draft.people.some((person) => ageOf(person) && ageOf(person) < 18);
     const suits = (tag, shot) => !(pov && (shot && shot.noFace ? /wide shot|aerial/ : /wide shot|from behind|aerial/).test(tag));
-    let shots = framing() === 'scene' ? draft.shots.filter((shot) => shot.pov === pov) : [];
+    let shots = framing() === 'scene' ? shotsFor(draft.view) : [];
     if (!shots.length) {
       shotWhy.textContent = '';
       pickShot();
@@ -1409,7 +1422,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const randomView = () => ['pov', 'out'][Math.floor(Math.random() * 2)];
   let lastView = '';
   const pickView = () => {
-    if (/^(?:in|pov|out)$/.test(meMode.value)) return meMode.value;
+    if (/^(?:in|pov|out|with)$/.test(meMode.value)) return meMode.value;
     if (!cast.some((person) => isMe(person.name))) return 'in';
     return meMode.value === 'mix' ? randomView() : meMode.value;
   };
@@ -1436,14 +1449,16 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       rules.push(`The story is a roleplay and ${me} is the player's own character. ${me} must not appear in the picture: don't count ${me} in the people tags, don't write a Character line for ${me}, and don't write ${me}'s name anywhere except the Now, Earlier, Unseen and State lines. Straight after the Earlier line, add this line: Unseen: ${me} = everything ${me} is wearing, holding and doing, as tags. In ${me}'s turns, I and my mean ${me}, so my tie there is ${me}'s tie. Nothing on the Unseen line belongs to anyone else: leave it out of everyone's State, Outfit, Tags, Shot and Character lines, unless another person clearly has their own. If the Summary can't make sense without ${me}, say the viewer, never a man, a woman, he or she, such as The viewer is unbuckling her seatbelt. Never put ${me} in a Shot line, and never use an over the shoulder shot, because that would show ${me}. If the text says "I", "me" or "you" about ${me}, that person is not drawn. Everyone else is the focus.`);
       const pov = `The picture is what ${me} sees, so others look or react towards the viewer.`;
       const camera = `${me} is out of frame, so others may look or react towards someone outside the picture.`;
-      if (view === 'auto') {
-        rules.push(`Decide how the moment is best seen, and add one more line just before the Character lines: View: pov or View: camera. Use pov when someone is close to ${me} and dealing with them directly, such as talking to them face to face, touching them, helping them or handing them something, and always when ${me} has hands on them. ${pov} Use camera when someone is busy with something else, turned away, moving about or across the room, or when the place or the action matters most. ${camera}${lastView ? ` The last picture was ${lastView === 'pov' ? 'pov' : 'camera'}, so if both would suit, pick the other.` : ''}`);
+      const together = `In a Shot together, and nowhere else, ${me} is in the picture too, so there you may place ${me} and use a shot from over ${me}'s shoulder. Both of them must be in the frame, with what passes between them in the middle of it. Never show ${me}'s face: ${me} is seen from behind, turned away, in the near foreground, or with their head cut off by the edge of the frame. The other person's face is the one to show, and face: is only about them.`;
+      if (view === 'with') rules.push(together);
+      else if (view === 'auto') {
+        rules.push(`Decide how the moment is best seen, and add one more line just before the Character lines: View: pov, View: camera or View: together. Ask what somebody would need to see to understand the moment. Use pov when ${me}'s own eyes show it best: someone is facing ${me} and talking to them, looking at them, reaching for them or handing them something. ${pov} Use together when the moment is between ${me} and someone else, and ${me}'s own eyes would show it badly because it takes both bodies to make sense of it: a hug, a dance, leaning on or holding on to each other, walking arm in arm, carrying, helping someone up, side by side at the same task, a struggle. ${together} Use camera when someone is busy with something else, turned away, moving about or across the room, or when the place or the action matters most. ${camera}${lastView ? ` The last picture was ${{ pov: 'pov', with: 'together' }[lastView] || 'camera'}. Only if two would suit equally well, pick one that's different.` : ''}`);
       } else rules.push(view === 'pov' ? pov : camera);
     }
     if (myWords().length) rules.push(`Never use any of these, in any line: ${myWords().join(', ')}.`);
     if (framing() !== 'off') rules.push('Leave camera angle and framing tags out of the Tags, Summary and Character lines, because they are chosen separately.');
     if (framing() === 'scene') {
-      const kinds = view === 'in' ? 'three lines, all Shot camera' : 'six lines, three Shot camera and three Shot pov, whichever view you pick';
+      const kinds = view === 'in' ? 'three lines, all Shot camera' : view === 'auto' ? 'seven lines: three of the kind you pick on the View line, and two of each other kind out of Shot pov, Shot camera and Shot together' : view === 'with' ? 'six lines, three Shot together and three Shot camera' : 'six lines, three Shot camera and three Shot pov, whichever view you pick';
       rules.push(`${DIRECTOR}\nWrite ${kinds}.${view === 'in' ? '' : ' In Shot pov, the camera is the player\'s own eyes, so people are near enough to deal with and never seen in a very wide shot.'}${lastFraming ? ` The last picture was framed: ${lastFraming}. Choose something different unless this moment truly calls for the same.` : ''}`);
     }
     return rules;
@@ -1452,7 +1467,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const FACE = /\b(?:smil\w*|smirk\w*|grin\w*|laugh\w*|eyebrows?|parted lips|open mouth|clenched teeth|gritted teeth|blush|surprised|wide-eyed|worried|nervous|sad|tears|sleepy|bored|embarrassed|determined|pout\w*|expressionless|tired|scared|shouting|relieved|amused|excited|happy|crying|flustered|confused|grimace|wince|sigh|smug|exhausted|proud|curious|concerned|panicking|teeth|biting own lip|raised eyebrow|afraid|fear|shocked|frustrated|disgust)\b/;
   // What the shots settle for themselves would argue with the character's own tags.
   const tidyFaces = () => {
-    const shots = draft.shots.filter((shot) => shot.pov === (draft.view === 'pov'));
+    const shots = shotsFor(draft.view);
     if (framing() !== 'scene' || !shots.length) return;
     if (shots.every((shot) => shot.noFace)) for (const person of draft.people) person.tags = person.tags.filter((tag) => !isFace(tag) && tag !== 'looking at viewer');
     if (draft.people.length !== 1) return;
@@ -1460,6 +1475,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       if (shots.every((shot) => shot.noFace || shot.tags.some(test))) draft.people[0].tags = draft.people[0].tags.filter((tag) => !test(tag));
     }
   };
+  // With both of them in the picture there's no viewer, so the player is a man or a woman in it.
+  const myWord = () => {
+    const me = castMember(meBox.value.trim());
+    const age = me ? ageOf(me) : 0;
+    return { boy: age && age < 18 ? 'boy' : 'man', girl: age && age < 18 ? 'girl' : 'woman' }[me && me.set && me.set.kind] || 'person';
+  };
+  const summaryFor = (view, text) => (view === 'pov' ? text : view === 'with' ? text.replace(/\b(the) viewer\b/gi, (all, the) => `${the} ${myWord()}`) : withoutViewer(text));
   const HANDS_ON = /\bviewer(?:['’]s (?:hands?|fingers|arms?)\b|[^.]*\b(?:unbuckl|hold|touch|reach|grab|hand(?:s|ing) |pull|push|carr|catch|lift|help|wip|bandag|strok|pat(?:s|ting)|offer|pass(?:es|ing) |pour|open))/i;
   const applyView = (view, again) => {
     const drop = (group, test) => {
@@ -1477,8 +1499,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (view === 'in') return;
     if (VIEWER.test(draft.fullSummary)) {
       // Kept whole, so flipping between the two views brings it back.
-      if (summaryBox.value === draft.fullSummary || summaryBox.value === withoutViewer(draft.fullSummary)) summaryBox.value = view === 'pov' ? draft.fullSummary : withoutViewer(draft.fullSummary);
+      if (['pov', 'out', 'with'].some((item) => summaryBox.value === summaryFor(item, draft.fullSummary))) summaryBox.value = summaryFor(view, draft.fullSummary);
     }
+    draft.people = draft.people.filter((person) => !person.shadow);
     const mine = draft.people.filter((person) => isMe(person.name));
     draft.people = draft.people.filter((person) => !isMe(person.name));
     if (!draft.people.length) {
@@ -1492,16 +1515,19 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const alone = (kind) => kind && !draft.people.some((other) => other.tags.includes(kind));
     const me = cast.find((person) => isMe(person.name));
     const myKind = ['boy', 'girl'].find((kind) => (mine[0] ? mine[0].tags.includes(kind) : me && me.set && me.set.kind === kind));
-    for (const group of [draft, ...draft.people]) {
+    const both = view === 'with' && !!draft.me;
+    if (both) for (const group of [draft, ...draft.people]) drop(group, (tag) => /^(?:pov hands|solo|solo focus|pov|out of frame)$/.test(tag));
+    else for (const group of [draft, ...draft.people]) {
       drop(group, (tag) => TOGETHER.test(tag) || (isLoose(group, tag) && alone(myKind) && words[myKind].test(tag)));
     }
     drop(draft, (tag) => PEOPLE.test(tag));
+    if (both) draft.people.push(draft.me);
     const kinds = ['girl', 'boy', 'other'].map((kind) => [kind, draft.people.filter((person) => person.tags.includes(kind)).length]);
     draft.tags.unshift(...kinds.filter(([, count]) => count).map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 ? ['solo'] : []), ...(view === 'pov' ? ['pov', ...(HANDS_ON.test(draft.fullSummary) ? ['pov hands'] : [])] : []));
     for (const person of draft.people) {
-      if (person.tags.some((tag) => GAZE.test(tag))) continue;
-      if (framing() === 'scene' && draft.shots.some((shot) => shot.pov === (view === 'pov') && (view !== 'pov' || shot.tags.some((tag) => GAZE.test(tag))))) continue;
-      person.gaze = view === 'pov' ? 'looking at viewer' : 'looking to the side';
+      if (person.shadow || person.tags.some((tag) => GAZE.test(tag))) continue;
+      if (framing() === 'scene' && shotsFor(view).some((shot) => view !== 'pov' || shot.tags.some((tag) => GAZE.test(tag)))) continue;
+      person.gaze = view === 'pov' ? 'looking at viewer' : both ? 'looking at another' : 'looking to the side';
       person.tags.push(person.gaze);
     }
     // If the draft drew the player anyway, its summary describes them too.
@@ -1513,7 +1539,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
 
   // Flips the draft that's already there, without asking NovelAI again.
   const switchView = (view) => {
-    if (!draft || (draft.view === 'pov') === (view === 'pov')) return;
+    if (!draft || view === (draft.view === 'in' ? 'out' : draft.view)) return;
     applyView(view, true);
     if (framing() !== 'off') nextShot();
     showDraft();
@@ -1611,6 +1637,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     });
     return [...new Set(out)];
   };
+  const FACIAL = /\b(?:eyes?|eyewear|glasses|sunglasses|monocle|lips|lipstick|makeup|mole|freckles|beard|stubble|goatee|m[ou]+stache|sideburns|facial|eyebrows?|eyelashes|nose|mouth|cheeks?|face|teeth|forehead|bangs)\b/;
   const VIEWER = /\bviewer\b/i;
   const POSES = /^(?:Doing|Body):/;
   const playersPose = (summary, people, list) => {
@@ -1844,12 +1871,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return (/ on$/i.test(found) && found.split(' ').length > 2 ? found : after.slice(0, 70)).toLowerCase();
   };
   const changesIn = (text, name) => {
-    const theirs = new RegExp(`\\b(?:she|her|he|his|${asPattern(name.split(' ')[0])})\\b`, 'i');
+    const mine = isMe(name);
+    const kind = ((castMember(name) || {}).set || {}).kind;
+    const theirs = new RegExp(`\\b(?:${{ girl: 'she|her', boy: 'he|his' }[kind] || 'she|her|he|his'}|${asPattern(name.split(' ')[0])})\\b`, 'i');
     const found = { all: false, kinds: new Set() };
     for (const line of text.split('\n')) {
       const his = /^\s*~/.test(line);
       for (const sentence of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/[.!?]+/)) {
-        if (!theirs.test(sentence) && (his || !/\b(?:i|my)\b/i.test(sentence))) continue;
+        if (!theirs.test(sentence) && (his !== mine || !/\b(?:i|my)\b/i.test(sentence))) continue;
         if (NEW_CLOTHES.test(sentence)) found.all = true;
         if (PUT_ON.test(sentence) && !/\bback on\b/i.test(sentence)) for (const word of putOn(sentence).match(/[a-z-]+/g) || []) for (const kind of KINDS) if (kind.test(word)) found.kinds.add(kind);
       }
@@ -1866,8 +1895,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const changes = changesIn(at <= story.length ? story.slice(at) : story.slice(-RECENT_CHARS), name);
     if (changes.all) return outfit;
     const drafted = !outfit ? [] : outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
-    const { hers } = whoWears(storyTurns(false), [person]);
-    const fresh = drafted.filter((tag) => KINDS.some((kind) => kind.test(tag) && (changes.kinds.has(kind) || (OUTER.test(tag) && hers.has(kind)))) && !saved.includes(tag));
+    const owners = whoWears(storyTurns(false), [person]);
+    const hers = isMe(name) ? owners.mine : owners.hers;
+    const fresh = drafted.filter((tag) => KINDS.some((kind) => kind.test(tag) && (changes.kinds.has(kind) || (OUTER.test(tag) && hers.has(kind) && !(/jacket|blazer/.test(tag) && saved.some((own) => /(?:suit|tuxedo)$/.test(own)))))) && !saved.includes(tag));
     const newBody = fresh.some((tag) => BODY.test(tag));
     const added = fresh.filter((tag) => changes.kinds.has(kindOf(tag)) || !saved.some((own) => kindOf(tag).test(own)));
     const held = saved.filter((tag) => !CHANGED.test(tag) && !(newBody && BODY.test(tag)) && !added.some((item) => kindOf(item).test(tag)));
@@ -2088,7 +2118,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       answer.summary = nameless(answer.summary, people, 'the viewer').replace(/(^|[.!?]\s+)([a-z])/g, (all, before, letter) => before + letter.toUpperCase());
       for (const group of [answer, ...answer.shots, ...people]) group.tags = unlabel(group.tags, list);
       for (const key of ['tags', 'details']) answer[key] = namelessTags(answer[key], people, list);
-      for (const shot of answer.shots) shot.tags = namelessTags(shot.tags, people, list).filter((tag) => view === 'in' || !/over[- ](?:the[- ]|his |her )?shoulder\b/.test(tag) || /looking/.test(tag));
+      for (const shot of answer.shots.filter((item) => item.both)) shot.tags = shot.tags.map((tag) => (list.exact(tag) ? tag : nameless(tag, people, `the ${myWord()}`).replace(/\bviewer\b/gi, myWord()).replace(/^the /, '')));
+      for (const shot of answer.shots.filter((item) => !item.both)) shot.tags = namelessTags(shot.tags, people, list).filter((tag) => view === 'in' || !/over[- ](?:the[- ]|his |her )?shoulder\b/.test(tag) || /looking/.test(tag));
       for (const shot of answer.shots) shot.face = namelessTags(unlabel(shot.face, list), people, list);
       for (const mood of answer.moods) mood.tags = namelessTags(unlabel(mood.tags, list), people, list);
       for (const shot of answer.shots) shot.tags = shotAsTags(shot.tags, list);
@@ -2114,7 +2145,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
           return busy.includes(name) || (/^\w+ing$/.test(name) && busy.some((item) => item.startsWith(`${name} `)));
         };
         const mine = playersPose(answer.summary, others, list);
-        for (const group of [answer, ...answer.shots]) group.tags = group.tags.filter((tag) => !his(tag, only) && !doing(tag) && !mine(list.exact(tag) || tag));
+        for (const group of [answer, ...answer.shots.filter((shot) => !shot.both)]) group.tags = group.tags.filter((tag) => !his(tag, only) && !doing(tag) && !mine(list.exact(tag) || tag));
       }
       const isAction = actionsIn(list);
       answer.summary = nameOwner(answer.summary);
@@ -2129,23 +2160,32 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       for (const set of [...answer.outfits]) set.tags = namelessTags(set.tags, people, list);
       for (const set of answer.states) for (const item of set.items) if (item[1] !== 'off') item[1] = namelessTags([item[1]], people, list)[0] || item[0];
       const main = checkTags([...new Set([...answer.tags, ...answer.details])], list);
+      const polish = (person) => {
+        const known = castMember(person.name);
+        const { looks = [], clothes = [] } = (known && known.set) || {};
+        const isSet = (tag) => looks.includes(tag) || clothes.includes(tag);
+        const checked = checkTags(person.tags.filter((tag) => !isSet(tag)), list, ageOf(person));
+        const tags = person.tags.filter((tag) => isSet(tag));
+        const worn = person.worn ? [...person.worn, ...checkTags(person.worn, list).tags] : [];
+        return { name: person.name, from: person.from, bare: person.bare, state: person.state, worn, ...checked, tags: [...new Set([...checked.tags.filter((tag) => PEOPLE.test(tag)), ...tags, ...checked.tags])] };
+      };
+      // The player, for pictures of both of them: clothes and actions from the Unseen line, and nothing of the face.
+      const shadowOf = (name) => {
+        const dressed = answer.unseen.filter((tag) => CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
+        const doing = answer.unseen.filter((tag) => !dressed.includes(tag) && !GAZE.test(tag) && !isFace(tag)).slice(0, 4);
+        const person = polish(applySet(applyOutfit({ name, tags: doing }, dressed.length ? [{ name, from: 'story', tags: dressed }] : [], answer.states)));
+        return { ...person, shadow: true, tags: [...person.tags.filter((tag) => !FACIAL.test(tag)), 'facing away', 'head out of frame'] };
+      };
       draft = {
         ...main,
+        me: view !== 'in' && castMember(me) ? shadowOf(castMember(me).name) : null,
         shots: answer.shots.map((shot) => ({ ...shot, hides: [...new Set([...shot.hides, ...checkTags(shot.hides, list).tags])] })),
         spot: checkTags(namelessTags(answer.place.tags, people, list), list).tags,
         places: answer.places,
         shotAt: 0,
         shotView: '',
         faint: checkTags(answer.details, list).tags,
-        people: answer.people.map((person) => applySet(applyOutfit(person, answer.outfits, answer.states))).map((person) => {
-          const known = castMember(person.name);
-          const { looks = [], clothes = [] } = (known && known.set) || {};
-          const isSet = (tag) => looks.includes(tag) || clothes.includes(tag);
-          const checked = checkTags(person.tags.filter((tag) => !isSet(tag)), list, ageOf(person));
-          const tags = person.tags.filter((tag) => isSet(tag));
-          const worn = person.worn ? [...person.worn, ...checkTags(person.worn, list).tags] : [];
-          return { name: person.name, from: person.from, bare: person.bare, state: person.state, worn, ...checked, tags: [...new Set([...checked.tags.filter((tag) => PEOPLE.test(tag)), ...tags, ...checked.tags])] };
-        }),
+        people: answer.people.map((person) => applySet(applyOutfit(person, answer.outfits, answer.states))).map(polish),
       };
       // Last look, whatever road a tag came in by: nothing of his stays on anybody else.
       const notHers = notTheirs(owners, answer.unseen, list);
@@ -2167,7 +2207,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       if (draft.people.length) draft.tags = draft.tags.filter((tag) => !SOUR.test(tag));
       draft.people.forEach(oneSour);
       draft.fullSummary = summaryBox.value;
-      applyView(view !== 'auto' ? view : VIEWER.test(answer.summary) ? 'pov' : answer.view || randomView());
+      applyView(view !== 'auto' ? view : answer.view || (VIEWER.test(answer.summary) ? 'pov' : randomView()));
       shotBox.value = '';
       shotWhy.textContent = '';
       if (framing() !== 'off') nextShot();
@@ -2470,6 +2510,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   });
 
   on(closeButton, 'click', closeSheet);
+  on(caret, 'click', closeSheet);
   on(sceneBox, 'input', showSize);
   on(artistPick, 'change', () => pickArtist(artistPick.value));
   on(artistRemove, 'click', () => {
