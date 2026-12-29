@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.20
+// @version      0.7.21
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.20';
+  const VERSION = '0.7.21';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1282,7 +1282,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   // A garment is never dropped, or they'd be drawn without it. Out of frame, it only goes quiet.
   // In the shot's own text nobody owns it, so a lorebook detail such as a high collar gets lost or lands on someone else.
   const FOOT = /\b(?:heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers|socks?)$/;
-  const fromBook = (tag) => draft.people.some((person) => (((castMember(person.name) || {}).set || {}).clothes || []).includes(tag) && (person.worn || []).includes(tag));
+  const fromBook = (tag) => draft.people.some((person) => (draft.people.length > 1 || (((castMember(person.name) || {}).set || {}).clothes || []).includes(tag)) && (person.worn || []).includes(tag));
   const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag) || (fromBook(tag) && (!FOOT.test(tag) || draft.people.length > 1))) && !CHANGED.test(tag);
   const quietGarment = (tag) => (garment(tag) || noRoom(tag)) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
   const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
@@ -1700,7 +1700,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return called.sort((a, b) => b[0].length - a[0].length).reduce((out, [name, word, mine]) => {
       const as = mine ? meAs : `the ${word}`;
       return out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${asPattern(name)}(?![\\p{L}\\p{N}])`, 'giu'), as);
-    }, text).replace(/\b(the \w+)(?: \1\b)+/gi, '$1');
+    }, text).replace(/\b(the \w+)(?: \1\b)+/gi, '$1')
+      // "A filthy Tamsin" would otherwise turn into "a filthy the woman".
+      .replace(/(^|[.!?,] |\b(?:while|and|as|with) )(an?|the) ([a-z-]+) the (?=(?:woman|man|girl|boy|person)\b)/gi, '$1$2 $3 ');
   };
   // Tags and shot phrases: "anna's face" is a woman's face, and anything about the player goes.
   const namelessTags = (tags, people, list) => [...new Set(tags.map((tag) => {
@@ -2103,7 +2105,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const name = outfitName(person.name);
     const list = loadTagList();
     const usual = ((castMember(name) || {}).set || {}).clothes || [];
-    const real = (load(outfitKey(), {})[name] || []).filter((tag) => usual.includes(tag) || list.exact(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
+    const real = (load(outfitKey(), {})[name] || []).filter((tag) => usual.includes(tag) || list.exact(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)))
+      // Older versions saved the muck as well: "dirty top" beside a white shirt. The story says when somebody's filthy.
+      .filter((tag, i, all) => usual.includes(tag) || !/^(?:wet|dirty|muddy|stained|soaked) /.test(tag) || !all.some((own) => own !== tag && kindOf(tag).test(own)));
     const saved = wholeOutfit(fromStory(real, person.name), person.name, true);
     if (!saved.length) return outfit;
     const story = storyNow();
