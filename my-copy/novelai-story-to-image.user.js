@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.8
+// @version      0.7.9
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.8';
+  const VERSION = '0.7.9';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -49,8 +49,24 @@
   const RECENT_CHARS = 3000; // story just before the passage, which counts for more than the rest
 
   const page = document;
-  const load = GM_getValue;
-  const store = GM_setValue;
+  // Violentmonkey can lose a setting around an update, so NovelAI's own storage in this browser holds a
+  // second copy, and that copy is read first. The token and the story's text are never copied there.
+  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt)$|^(?:outfits|outfitAt|ages|book):/;
+  const copyOf = (key) => `story-to-image:${key}`;
+  const store = (key, value) => {
+    GM_setValue(key, value);
+    if (COPIED.test(key)) try { localStorage.setItem(copyOf(key), JSON.stringify(value)); } catch { /* full or switched off */ }
+  };
+  const load = (key, other) => {
+    if (!COPIED.test(key)) return GM_getValue(key, other);
+    try {
+      const copy = localStorage.getItem(copyOf(key));
+      if (copy !== null) return JSON.parse(copy);
+      const kept = GM_getValue(key);
+      if (kept !== undefined) localStorage.setItem(copyOf(key), JSON.stringify(kept));
+    } catch { /* full or switched off */ }
+    return GM_getValue(key, other);
+  };
   // Violentmonkey also runs this in frames. A tab opens a tiny hidden one to see which version it
   // would get now, so all a frame does is report its number.
   const newer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0;
@@ -1135,6 +1151,12 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const outfitKey = () => `outfits:${storyKey()}`;
   // How long the story was when each outfit was saved, so only what came after can change it.
   const outfitAtKey = () => `outfitAt:${storyKey()}`;
+  // "Skarlette" and "Skarlette Ashcombe" are one person, even when the lorebook couldn't be read.
+  const outfitName = (name) => {
+    const known = castMember(name);
+    const old = Object.keys(load(outfitKey(), {})).map((item) => ({ name: item }));
+    return known ? known.name : (sameName(old, name) || { name }).name;
+  };
   const storyNow = () => { const editor = storyEditor(); return editor ? readEditor(editor) : ''; };
   const noteOutfitAt = (name) => store(outfitAtKey(), { ...load(outfitAtKey(), {}), [name]: storyNow().length });
   const rememberOutfits = () => {
@@ -1144,7 +1166,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       const known = castMember(person.name);
       const everyday = (known && known.set && known.set.clothes) || [];
       const clothes = wornBy(person);
-      const name = (known || person).name;
+      const name = outfitName(person.name);
       if (!clothes.length) continue; // an outfit is only forgotten when another one replaces it
       if (clothes.length === everyday.length && clothes.every((tag) => everyday.includes(tag))) delete saved[name];
       else saved[name] = clothes;
@@ -1314,7 +1336,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     wearBox.value = wornBy(group).join(', ');
     on(wearBox, 'change', () => {
       const known = castMember(group.name);
-      const { name } = known || group;
+      const name = outfitName(group.name);
       const old = wornBy(group);
       const typed = splitTags(wearBox.value).map((tag) => loadTagList().exact(tag) || tag);
       const saved = load(outfitKey(), {});
@@ -1862,7 +1884,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // ---- A saved outfit stays on until the story changes it ----
   const BODY = /\b(?:cardigan|sweater|jumper|pullover|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|(?:mini)?skirt|pants|trousers|slacks|chinos|jeans|shorts|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|nightgown|swimsuit|bikini|sportswear|towel)s?$/;
   const OUTER = /\b(?:coat|jacket|blazer|scarf|hat|gloves?)$/;
-  const NEW_CLOTHES = /\b(?:g[eo]t(?:s|ting)? (?:changed|dressed)|chang(?:e|es|ed|ing) (?:into|out of|(?:my|her|his) clothes)|change of clothes|fresh clothes|clean clothes)\b/i;
+  const NEW_CLOTHES = /\b(?:g[eo]t(?:s|ting)? (?:changed|dressed)|chang(?:e|es|ed|ing) (?:into|out of|(?:my|her|his) clothes)|(?:put|pull|slip|throw)\w* (?:on|into) (?:[\w'’]+ ){0,3}?clothes)\b/i;
+  // Wanting to get changed, or not having done it yet, isn't getting changed.
+  const NOT_YET = /\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|must|(?:have|has|had|ought|going|about|time|like|love|rather|waiting|longing) to|['’]d (?:like|love|rather)|['’]ll|before|until|if|once|when|not|never|without|instead of|n['’]t)\b/i;
+  const happens = (sentence, test) => {
+    const at = sentence.search(test);
+    return at >= 0 && !NOT_YET.test(sentence.slice(Math.max(0, at - 40), at));
+  };
   const PUT_ON = /\b(?:(?:put|pull|slip|shrug|throw|tug)\w* (?:[\w'’]+ ){0,4}?(?:on|into)|wears?|wearing|wore|dressed in)\b/i;
   // "Pulls a jumper on" names it before the on. "Pulls on a jumper" and "slips into a gown" name it after.
   const putOn = (sentence) => {
@@ -1870,30 +1898,30 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const after = sentence.slice(sentence.search(PUT_ON) + found.length);
     return (/ on$/i.test(found) && found.split(' ').length > 2 ? found : after.slice(0, 70)).toLowerCase();
   };
+  let outfitNote = ''; // why a saved outfit was dropped, for the notes
   const changesIn = (text, name) => {
     const mine = isMe(name);
     const kind = ((castMember(name) || {}).set || {}).kind;
     const theirs = new RegExp(`\\b(?:${{ girl: 'she|her', boy: 'he|his' }[kind] || 'she|her|he|his'}|${asPattern(name.split(' ')[0])})\\b`, 'i');
-    const found = { all: false, kinds: new Set() };
+    const found = { all: false, why: '', kinds: new Set() };
     for (const line of text.split('\n')) {
       const his = /^\s*~/.test(line);
       for (const sentence of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/[.!?]+/)) {
         if (!theirs.test(sentence) && (his !== mine || !/\b(?:i|my)\b/i.test(sentence))) continue;
-        if (NEW_CLOTHES.test(sentence)) found.all = true;
-        if (PUT_ON.test(sentence) && !/\bback on\b/i.test(sentence)) for (const word of putOn(sentence).match(/[a-z-]+/g) || []) for (const kind of KINDS) if (kind.test(word)) found.kinds.add(kind);
+        if (happens(sentence, NEW_CLOTHES)) { found.all = true; found.why = sentence.trim(); }
+        if (happens(sentence, PUT_ON) && !/\bback on\b/i.test(sentence)) for (const word of putOn(sentence).match(/[a-z-]+/g) || []) for (const kind of KINDS) if (kind.test(word)) found.kinds.add(kind);
       }
     }
     return found;
   };
   const keepOutfit = (person, outfit, everyday) => {
-    const known = castMember(person.name);
-    const { name } = known || person;
+    const name = outfitName(person.name);
     const saved = load(outfitKey(), {})[name] || [];
     if (!saved.length) return outfit;
     const story = storyNow();
     const at = load(outfitAtKey(), {})[name];
     const changes = changesIn(at <= story.length ? story.slice(at) : story.slice(-RECENT_CHARS), name);
-    if (changes.all) return outfit;
+    if (changes.all) { outfitNote += `\n${name}'s saved outfit came off, because the story says: ${changes.why.slice(0, 160)}`; return outfit; }
     const drafted = !outfit ? [] : outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
     const owners = whoWears(storyTurns(false), [person]);
     const hers = isMe(name) ? owners.mine : owners.hers;
@@ -2160,6 +2188,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       for (const set of [...answer.outfits]) set.tags = namelessTags(set.tags, people, list);
       for (const set of answer.states) for (const item of set.items) if (item[1] !== 'off') item[1] = namelessTags([item[1]], people, list)[0] || item[0];
       const main = checkTags([...new Set([...answer.tags, ...answer.details])], list);
+      outfitNote = '';
       const polish = (person) => {
         const known = castMember(person.name);
         const { looks = [], clothes = [] } = (known && known.set) || {};
@@ -2201,6 +2230,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const why = { story: 'from the story', occasion: 'guessed from the occasion', everyday: 'everyday clothes', kept: 'saved outfit, still on' };
       for (const person of draft.people) if (person.from && !(view !== 'in' && isMe(person.name))) memory.textContent += `\n${person.name}: ${why[person.from]}.${person.state ? ` Changed: ${person.state}.` : ''}`;
       if (keptOff.size) memory.textContent += `\nKept off, because it's yours: ${[...keptOff].join(', ')}.`;
+      memory.textContent += outfitNote;
       folds.notes.hint(answer.now);
       if (blocked.yours.size) memory.textContent += `\nLeft out by your rules: ${[...blocked.yours].join(', ')}.`;
       // Faces belong to the people, not to the whole picture.
@@ -2252,6 +2282,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     try {
       const book = editor && findLorebook(editor);
       if (book) pageBook = readLorebook(book.entries);
+      if (pageBook.length) store(bookKey(), pageBook); // for when a freshly loaded page can't be read yet
     } catch (error) { /* the Lorebook button still works */ }
     show(bookButton, pageBook.length ? 'none' : '');
     const passage = tracker && text ? lastPassage(text, tracker.find(text)) : null;
