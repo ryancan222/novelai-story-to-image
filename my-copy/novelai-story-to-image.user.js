@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.31
+// @version      0.7.32
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.31';
+  const VERSION = '0.7.32';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -322,10 +322,10 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
 
   // The model's own chat layout, with its thinking step left empty and the
   // answer already started, so it replies in the expected two lines.
-  const modelPrompt = (scene, { older, recent, clothes, moves }, looks, extra, matches) => {
+  const modelPrompt = (scene, { older, recent, clothes, moves, where }, looks, extra, matches) => {
     const [lead, moment] = splitScene(scene);
     const plain = (text) => text.replace(/<\|?[^<>\n]*>|\[gMASK\]/g, ' ');
-    return `[gMASK]<sop><|system|>\n${[getInstruction(), ...extra].map(plain).join('\n')}<|user|>\nCommon tags:\n${MENU}\n\nMatching tags, found by searching Danbooru for this scene's words:\n${matches.join(', ') || '(none)'}\n\nUsual looks:\n${plain(looks) || '(none given)'}\n\nStory so far:\n${plain(older) || '(nothing)'}\n\nJust before:\n${plain(recent) || '(nothing)'}\n\nEvery mention of clothes, oldest first:\n${plain((clothes || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\nEvery move from place to place, oldest first:\n${plain((moves || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\nScene to draw:\n${lead ? `Leading up to it:\n${plain(lead)}\n\n` : ''}The moment to draw:\n${plain(moment)}/nothink<|assistant|>\n<think></think>\nPlace:`;
+    return `[gMASK]<sop><|system|>\n${[getInstruction(), ...extra].map(plain).join('\n')}<|user|>\nCommon tags:\n${MENU}\n\nMatching tags, found by searching Danbooru for this scene's words:\n${matches.join(', ') || '(none)'}\n\nUsual looks:\n${plain(looks) || '(none given)'}\n\nStory so far:\n${plain(older) || '(nothing)'}\n\nJust before:\n${plain(recent) || '(nothing)'}\n\nEvery mention of clothes, oldest first:\n${plain((clothes || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\nEvery move from place to place, oldest first:\n${plain((moves || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\n${plain(where || '')}Scene to draw:\n${lead ? `Leading up to it:\n${plain(lead)}\n\n` : ''}The moment to draw:\n${plain(moment)}/nothink<|assistant|>\n<think></think>\nPlace:`;
   };
 
   const readAnswer = (body) => {
@@ -1893,7 +1893,91 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return since;
   };
-  const MOVES = /\b(?:g[eo]t(?:s|ting)? (?:back )?(?:in|into|out|to|inside)|climb\w*|step(?:s|ped|ping)? (?:in|out|into|through|inside|onto)|walk\w*|arriv\w*|enter\w*|leav(?:e|es|ing)|left the|head(?:s|ed|ing)? (?:in|out|into|back|for|to|towards?)|follow\w*|pull(?:s|ed|ing)? (?:up|over|away|out|into)|park\w*|driv\w+|drove|sink\w* into|passenger seat|start\w* the engine|through the door|upstairs|downstairs|reach(?:es|ed)? the)\b/i;
+  // Follows them from place to place, the way outfits are followed. The first word of each group is its tag.
+  const PLACES = Object.entries({
+    out: ['street|road|pavement|sidewalk|lane|avenue', 'alley|alleyway', 'park', 'garden|yard|courtyard', 'forest|woods|woodland', 'beach|shore', 'drawbridge', 'bridge|footbridge', 'rooftop|roof', 'balcony|terrace', 'parking lot|car park', 'pier|dock|docks|wharf|quay|harbour|harbor|jetty', 'field|meadow', 'market', 'town square|square|plaza', 'graveyard|cemetery|churchyard', 'hill|hillside|mountainside', 'driveway', 'riverbank|towpath'],
+    room: ['kitchen', 'living room|sitting room|lounge|front room', 'bedroom', 'bathroom|toilet|toilets', 'hallway|hall|corridor|landing', 'stairs|staircase|stairwell', 'office|study', 'basement|cellar', 'attic|loft', 'lobby|foyer', 'elevator|lift', 'ballroom', 'dining room', 'locker room|changing room', 'garage', 'prison cell|cell', 'throne room', 'belfry|bell tower'],
+    building: ['pool|swimming pool|swimming baths', 'church|chapel|cathedral', 'warehouse', 'hotel', 'restaurant|diner|takeaway', 'cafe|café|coffee shop', 'bar (place)|pub|bar|tavern|inn', 'shop|store|supermarket', 'house|cottage|mansion|villa|safe house|safehouse', 'apartment|flat', 'hospital', 'library', 'museum', 'train station|station|platform', 'airport', 'school', 'castle|palace', 'theater|theatre|cinema', 'nightclub|club', 'bank', 'embassy', 'factory', 'barn', 'cabin|hut', 'tent', 'gym'],
+  }).flatMap(([kind, groups]) => groups.map((words) => ({ kind, tag: words.split('|')[0], words: words.split('|').filter((word) => !/\(/.test(word)) })));
+  const OUTSIDE = { kind: 'out', tag: 'outdoors', words: ['outside', 'outdoors'] };
+  const PLACE_WORD = PLACES.flatMap(({ words }) => words).sort((a, b) => b.length - a.length).join('|');
+  const placeNamed = (word) => PLACES.find(({ words }) => words.includes(word.toLowerCase())) || OUTSIDE;
+  const THE_PLACE = `(?:the|a|an|my|his|her|our|their|this|that)\\s+((?:[\\w'’-]+\\s+){0,3}?(${PLACE_WORD}))\\b(?!['’]s\\b|\\s+(?:door|doors|edge|ledge|wall|window|steps|floor|table|light|lights|lamp|gate|gates|key|keys|staff|owner)\\b)`;
+  const GOING = '(?:g[eo]t(?:s|ting)?|go(?:es|ing)?|went|come|comes|coming|came|step\\w*|walk\\w*|head(?:s|ed)|run|runs|running|ran|climb\\w*|slip\\w*|duck\\w*|hurr\\w+|stroll\\w*|strid\\w+|strode|emerg\\w+|burst\\w*|rac(?:e|es|ed|ing)|push\\w*|mov(?:e|es|ed|ing)|cross\\w*|follow\\w*|stumbl\\w+|sneak\\w*|crept|creep\\w*|wander\\w*)';
+  const ARRIVES = new RegExp(`\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|up to)\\b)[^.!?;]){0,45}?\\b(?:into|onto|inside|to|in)\\s+${THE_PLACE}|\\b(?:enter(?:s|ed|ing)?|reach(?:es|ed|ing)?|arriv\\w+ (?:at|in))\\s+${THE_PLACE}|\\b${GOING}\\b(?:\\s+\\w+){0,2}?\\s+(outside)\\b(?! (?:the|a|an|my|his|her|our)\\b)`, 'gi');
+  const LEAVES = new RegExp(`\\b(?:leav(?:e|es|ing)|left|exit(?:s|ed|ing)?|flee|flees|fled)\\s+${THE_PLACE}|\\b${GOING}\\b[^.!?;,]{0,30}?\\bout of\\s+${THE_PLACE}`, 'gi');
+  const NOT_REALLY = /\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|may|must|can|cannot|to|if|before|until|once|not|never|without|instead of|let['’]?s|imagin\w+|remember\w*|n['’]t)\b(?:\s+[\w'’]+){0,3}\s*$|['’]ll(?:\s+\w+){0,3}\s*$|n['’]t(?:\s+\w+){0,3}\s*$|\b(?:had|['’]d)(?:\s+\w+){0,2}\s*$|['’]d(?:\s+\w+){0,2}\s*$/i;
+  const whereabouts = (text) => {
+    let here = null;
+    const left = [];
+    const names = cast.map((person) => person.name.split(' ')[0]).filter((name) => /^[A-Z]\w+$/.test(name));
+    const someone = new RegExp(`\\b(?:i|we|she|he|${names.join('|') || 'we'})\\b`, 'i');
+    const speechless = text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' ');
+    for (const line of speechless.split('\n')) {
+      if (/^\s*(?:\*\s*){3}$|^\s*⁂\s*$|\(New scene\)/.test(line)) { here = null; left.length = 0; continue; }
+      for (const said of line.replace(/^\s*\([^)]*turn\)/, ' I ').split(/(?<=[.!?;])\s+/)) {
+        if (NEW_SCENE.test(said)) { here = null; left.length = 0; }
+        const steps = [[ARRIVES, true], [LEAVES, false]].flatMap(([test, arrives]) => [...said.matchAll(test)].map((found) => ({ arrives, at: found.index, words: found.slice(1).filter(Boolean) })))
+          .filter(({ at }) => someone.test(said.slice(0, at)) && !NOT_REALLY.test(said.slice(0, at))).sort((a, b) => a.at - b.at);
+        for (const { arrives, words } of steps) {
+          const spot = { ...placeNamed(words[words.length - 1]), said: words[0].toLowerCase(), told: said.replace(/\s+/g, ' ').replace(/^[~\s]+/, '').trim().slice(0, 200) };
+          const old = here && here.tag !== spot.tag ? here : null;
+          if (!arrives) { left.push(spot); if (here && here.tag === spot.tag) here = null; continue; }
+          if (old && !(spot.kind === 'room' && old.kind === 'building')) left.push(old);
+          for (let i = left.length - 1; i >= 0; i -= 1) if (left[i].tag === spot.tag) left.splice(i, 1); // back again
+          here = spot;
+        }
+      }
+    }
+    return { here, left: left.slice(-6) };
+  };
+  const namesPlace = (text, { words }) => new RegExp(`\\b(?:${words.join('|')})s?\\b`, 'i').test(text);
+  const ON_IT = /^(?:beach|bridge|drawbridge|rooftop|balcony|pier|stairs|hill|driveway|riverbank|street)$/;
+  const inPlace = ({ tag, said, kind }) => (tag === 'outdoors' ? 'outside' : `${ON_IT.test(tag) && tag !== 'street' ? 'on' : 'in'} ${/^[aeiou]/.test(said) ? 'an' : /s$/.test(said) ? 'the' : 'a'} ${said}${kind === 'out' ? ' outdoors' : ''}`);
+  const whereLine = ({ here, left }) => {
+    if (!here || !left.length) return '';
+    const old = [...new Set(left.map(({ said }) => said))].join(', ');
+    return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nThey have left: ${old}. Unless the moment to draw takes them somewhere else, Place must be ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, and nothing from the places they have left may be in any line.\n\n`;
+  };
+  // The draft sometimes stays behind when the story moves on. Nothing here runs unless it names a place they've left and not the one they're in.
+  const catchUp = (answer, { here, left }, list) => {
+    if (!here) return '';
+    // Even when the place is right, "the empty pool behind them" can hang on in a shot.
+    const behind = (tag) => !left.some((spot) => namesPlace(tag, spot)) || namesPlace(tag, here);
+    for (const group of [...answer.shots, ...answer.people]) group.tags = group.tags.filter(behind);
+    const said = `${answer.place.where} ${answer.place.tags.join(' ')}`;
+    const stuck = left.filter((spot) => namesPlace(said, spot));
+    if (!stuck.length || here.tag !== 'outdoors' && namesPlace(said, here)) return '';
+    const wrong = new Set(answer.place.tags);
+    const inside = here.kind !== 'out';
+    const stays = (tag) => !wrong.has(tag) && !stuck.some((spot) => namesPlace(tag, spot))
+      && !(inside ? /^outdoors$/ : /^indoors$|\binterior\b|\b(?:ceiling|floor|tiles?|tiled|wallpaper|carpet)\b|\bwall$|^(?:open |doorway|window$|from window)/).test(tag);
+    for (const group of [answer, ...answer.shots, ...answer.people]) group.tags = group.tags.filter(stays);
+    answer.details = answer.details.filter(stays);
+    const now = inPlace(here);
+    answer.place = { where: now, tags: [...new Set([list.exact(here.tag) || here.tag, inside ? 'indoors' : 'outdoors'])] };
+    const old = stuck.flatMap(({ words }) => words).join('|');
+    const spot = new RegExp(`\\b(?:in|inside|at|by|beside|near|on|around)\\s+(?:the edge of\\s+)?(?:an?|the)\\s+(?:[\\w-]+\\s+){0,4}?(?:${old})\\b`, 'gi');
+    answer.summary = answer.summary.replace(spot, now);
+    answer.now = answer.now.replace(spot, now);
+    answer.summary = answer.summary.split(/(?<=[.!?])\s+/).filter((line) => !stuck.some((place) => namesPlace(line, place))).join(' ');
+    if (!answer.summary.includes(now)) answer.summary = `${answer.summary.trim()} The whole scene is ${now}.`.trim();
+    return `\nThe draft was still at ${stuck[stuck.length - 1].said}, so it was moved on, because the story says: ${here.told.slice(0, 160)}`;
+  };
+  // Something stubbed out, holstered or put away stays that way until the story picks it up again.
+  const PUT_AWAY = (thing) => new RegExp(`\\b(?:put(?:s|ting)?|set(?:s|ting)?|laid|lay(?:s|ing)?) (?:\\w+ ){0,4}?(?:down|away|out|back)\\b|\\b(?:stub|grind|ground|crush|flick|toss|threw|throw|drop|pocket|holster|lower|discard|extinguish|snuff|tuck|stow|hand)\\w* (?:[\\w'’]+ ){0,4}?(?:${thing})`, 'i');
+  const THINGS = { cigarette: 'cigarettes?|smoke|cigar', gun: 'guns?|pistol|handgun|revolver|weapon', handgun: 'guns?|pistol|handgun|revolver|weapon', cup: 'cup|mug', phone: 'phone|mobile' };
+  const finishedWith = (text) => {
+    const lines = text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' ').split(/(?<=[.!?])\s+|\n+/);
+    return (tag) => {
+      const thing = /^(?:smoking|smoke|cigarette|smoke rising from cigarette)$/.test(tag) ? 'cigarette' : /^aiming\b/.test(tag) ? 'gun' : (tag.match(/^(?:holding|carrying) (?:[\w-]+ )*?([\w-]+)$/) || [])[1];
+      if (!thing) return false;
+      const words = THINGS[thing] || asPattern(thing);
+      const last = lines.filter((line) => new RegExp(`\\b(?:${words})\\b`, 'i').test(line)).pop();
+      return !!last && PUT_AWAY(words).test(last);
+    };
+  };
+  const MOVES = /\b(?:g[eo]t(?:s|ting)? (?:back )?(?:in|into|out|to|inside)|climb\w*|step(?:s|ped|ping)? (?:in|out|into|through|inside|onto)|walk\w*|arriv\w*|enter\w*|leav(?:e|es|ing)|left the|head(?:s|ed|ing)? (?:in|out|into|back|for|to|towards?)|follow\w*|pull(?:s|ed|ing)? (?:up|over|away|out of|into)|park\w*|driv\w+|drove|sink\w* into|passenger seat|start\w* the engine|through the door|upstairs|downstairs|reach(?:es|ed)? the)\b/i;
   const movesIn = (text) => text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' ').split(/(?<=[.!?])\s+|\n+/).map((line) => line.trim()).filter((line) => MOVES.test(line)).slice(-14).map((line) => line.replace(/\s+/g, ' ').slice(0, 220));
   const CARLESS = /^(?:indoors|outdoors|(?:desk |table |floor |bedside )?lamp|curtains|(?:coffee )?table|desk|couch|sofa|bed|bookshelf|fireplace|chandelier|armchair|chair|on (?:chair|couch|bed)|rug|door(?:way)?|open door|stairs|balcony|building interior|(?:living|bed|bath|hotel )\s?room|room|office|kitchen|hallway|cafe|restaurant|library|lobby|windowsill)$/;
 
@@ -2399,6 +2483,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       earlier.clothes = clothesMentions(`${earlier.older}\n${earlier.recent}\n${scene}`);
       const wholeStory = storyTurns(false) || wholeText;
       earlier.moves = movesIn(wholeStory);
+      const spots = stillDriving(wholeStory) ? { here: null, left: [] } : whereabouts(wholeStory);
+      earlier.where = whereLine(spots);
       const matches = list.search([[splitScene(scene)[1], 3], [splitScene(scene)[0], 1], [earlier.recent, 0.5]], 90);
       say('Asking NovelAI for tags...');
       const view = pickView();
@@ -2419,6 +2505,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const forgot = !elsewhere && !/\b(?:car|van|taxi|cab|truck|lorry|vehicle|train|bus|plane|boat|hatchback)\b/i.test(named) && !!ride;
       if (forgot) answer.place = { where: 'inside a car', tags: ['car interior', 'car seat'] };
       const inCar = forgot || /\b(?:in|inside) (?:[\w-]+ ){0,4}(?:car|van|taxi|cab|truck|lorry|hatchback)\b(?! park)/i.test(answer.place.where) || /\b(?:car|van|taxi|cab|truck|lorry|vehicle|hatchback)\b/i.test(answer.place.tags.join(' ')) && /\binterior\b|\bseat/.test(answer.place.tags.join(' '));
+      const movedOnNote = inCar ? '' : catchUp(answer, spots, list);
+      const finished = finishedWith(wholeStory);
+      for (const group of [answer, ...answer.people, ...answer.shots]) group.tags = group.tags.filter((tag) => !finished(list.exact(tag) || tag) && !(finished('smoking') && /\bcigarettes?\b|^smoke\b/.test(tag)));
+      answer.unseen = answer.unseen.filter((tag) => !finished(list.exact(tag) || tag));
+      if (finished('smoking')) answer.summary = answer.summary.replace(/,? (?:and|while)(?: \w+){0,2} (?:holding|smoking) a (?:lit )?cigarette/gi, '');
       if (inCar) {
         if (!answer.place.tags.some((tag) => /interior/.test(tag))) answer.place.tags.unshift('car interior');
         for (const group of [answer, ...answer.people, ...answer.shots]) group.tags = group.tags.filter((tag) => !CARLESS.test(tag));
@@ -2488,6 +2579,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       }
       const isAction = actionsIn(list);
       answer.summary = nameOwner(answer.summary);
+      // "A black dress" in the summary would argue with the red dress in her own box.
+      if (drawnPeople.length === 1) {
+        const hers = [...((sameName(answer.outfits, drawnPeople[0].name) || {}).tags || []), ...drawnPeople[0].tags];
+        const hues = 'black|white|gr[ae]y|blue|red|green|brown|yellow|pink|purple|orange|beige';
+        const kind = ((castMember(drawnPeople[0].name) || {}).set || {}).kind || (hers.includes('boy') ? 'boy' : 'girl');
+        const theirs = kind === 'boy' ? /^(?:man|boy|he|his)$/i : /^(?:woman|girl|she|her)$/i;
+        answer.summary = answer.summary.replace(new RegExp(`\\b(${hues}) (\\w+)\\b`, 'gi'), (all, hue, head, at, text) => {
+          const who = (text.slice(0, at).match(/\b(?:woman|girl|she|her|man|boy|he|his|viewer)\b/gi) || []).pop() || '';
+          const own = hers.map((tag) => tag.match(new RegExp(`^(${hues}) ${asPattern(head)}$`, 'i'))).filter(Boolean).map((found) => found[1]);
+          return new Set(own).size === 1 && own[0] !== hue.toLowerCase() && KINDS.some((garment) => garment.test(head)) && theirs.test(who) ? `${own[0]} ${head}` : all;
+        });
+      }
       const missed = tagsInside(answer.summary, list).filter((tag) => !isAction(tag) && !playerDoes(tag) && !EFFECT.test(tag) && !said.has(tag) && !FRAMING.test(tag) && !SOUR.test(tag) && !FACE.test(tag) && !GAZE.test(tag)).slice(0, 8);
       answer.tags.push(...missed);
       if (view !== 'in') {
@@ -2514,8 +2617,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       };
       // The player, for pictures of both of them: clothes and actions from the Unseen line, and nothing of the face.
       const shadowOf = (name) => {
-        const dressed = answer.unseen.filter((tag) => CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
-        const doing = answer.unseen.filter((tag) => !dressed.includes(tag) && !GAZE.test(tag) && !isFace(tag)).slice(0, 4);
+        const garments = answer.unseen.filter((tag) => CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
+        // "Suit", when the story never said so, is a guess, and what the lorebook gives him beats it.
+        const book = ((castMember(name) || {}).set || {}).clothes || [];
+        const dressed = book.length ? garments.filter((tag) => new RegExp(`\\b${asPattern(plainWords(tag).split(' ').pop().replace(/s$/, ''))}`, 'i').test(plainWords(storyNow()))) : garments;
+        const doing = answer.unseen.filter((tag) => !garments.includes(tag) && !GAZE.test(tag) && !isFace(tag)).slice(0, 4);
         const person = polish(applySet(applyOutfit({ name, tags: doing }, dressed.length ? [{ name, from: 'story', tags: dressed }] : [], answer.states)));
         return { ...person, shadow: true, tags: [...person.tags.filter((tag) => !FACIAL.test(tag)), 'facing away', 'head out of frame'] };
       };
@@ -2544,7 +2650,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const why = { story: 'from the story', occasion: 'guessed from the occasion', everyday: 'everyday clothes', kept: 'saved outfit, still on' };
       for (const person of draft.people) if (person.from && !(view !== 'in' && isMe(person.name))) memory.textContent += `\n${person.name}: ${why[person.from]}.${person.state ? ` Changed: ${person.state}.` : ''}`;
       if (keptOff.size) memory.textContent += `\nKept off, because it's yours: ${[...keptOff].join(', ')}.`;
-      memory.textContent += outfitNote;
+      memory.textContent += outfitNote + movedOnNote;
       folds.notes.hint(answer.now);
       if (blocked.yours.size) memory.textContent += `\nLeft out by your rules: ${[...blocked.yours].join(', ')}.`;
       // Faces belong to the people, not to the whole picture.
