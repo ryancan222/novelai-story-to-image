@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.39
+// @version      0.7.40
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.39';
+  const VERSION = '0.7.40';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -88,7 +88,71 @@
   const firstPathPart = () => location.pathname.split('/').filter(Boolean)[0] || '';
   const onStory = () => firstPathPart() === 'stories';
   const onImage = () => firstPathPart() === 'image';
-  const storyKey = () => location.pathname + location.search;
+  const address = () => location.pathname + location.search;
+  // NovelAI's address doesn't always say which story is open, and then every story used to share one memory. So a story
+  // is known by its own words as well. The scraps of it that do that stay in Violentmonkey's storage only.
+  let known = { url: '', key: '', from: [] };
+  let knownAt = 0;
+  const idHere = () => new URLSearchParams(location.search).get('id') || '';
+  const isIn = (from, story) => (from || []).some((sign) => sign.trim().length > 19 && story.includes(sign));
+  const storyKey = () => {
+    const url = address();
+    const same = known.url === url && known.key;
+    if (same && idHere()) return known.key;
+    const story = storyNow();
+    if (story.trim().length < 80) return same ? known.key : url;
+    if (same && isIn(known.from, story)) return known.key;
+    return knowStory(url, story);
+  };
+  const knowStory = (url, story) => {
+    const list = GM_getValue('whichStory', []);
+    const id = idHere();
+    const left = (item) => since(item.from, story, story).length; // how much was written after its latest scrap
+    let item = (id && list.find((entry) => entry.ids.includes(id)))
+      || list.filter((entry) => !(id && entry.ids.length) && isIn(entry.from, story)).sort((a, b) => left(a) - left(b))[0];
+    if (!item) {
+      item = { key: id ? url : `/stories#${hash(story.slice(0, 400) + Date.now())}`, ids: [] };
+      known = { url, key: item.key, from: signs(story) };
+      bringOver(item.key, story);
+    }
+    item = { ...item, ids: [...new Set([...item.ids, id].filter(Boolean))], from: signs(story) };
+    known = { url, key: item.key, from: item.from };
+    GM_setValue('whichStory', [item, ...list.filter((entry) => entry.key !== item.key)].slice(0, 40));
+    return item.key;
+  };
+  // Before 0.7.40 stories without a name in the address shared a memory. What's certainly this story's comes along, once.
+  const bringOver = (key, story) => {
+    for (const old of ['/stories', '/stories/']) {
+      if (old === key) continue;
+      const from = GM_getValue(`outfitFrom:${old}`, {}) || {};
+      const [clothes, at] = [load(`outfits:${old}`, {}), load(`outfitAt:${old}`, {})];
+      const own = GM_getValue(`outfitFrom:${key}`, {}) || {};
+      const after = (signs) => since(signs, story, `${story} `).length;
+      const mine = Object.keys(from).filter((name) => isIn(from[name], story) && (!own[name] || after(from[name]) <= after(own[name])));
+      if (!mine.length) continue;
+      const pick = (all) => Object.fromEntries(mine.filter((name) => all && name in all).map((name) => [name, all[name]]));
+      const rest = (all) => Object.fromEntries(Object.entries(all || {}).filter(([name]) => !mine.includes(name)));
+      store(`outfits:${key}`, { ...rest(load(`outfits:${key}`, {})), ...pick(clothes) });
+      store(`outfitAt:${key}`, { ...load(`outfitAt:${key}`, {}), ...pick(at) });
+      GM_setValue(`outfitFrom:${key}`, { ...own, ...pick(from) });
+      const looks = GM_getValue(`looksNow:${old}`, {}) || {};
+      GM_setValue(`looksNow:${key}`, { ...(GM_getValue(`looksNow:${key}`, {}) || {}), ...Object.fromEntries(Object.entries(looks).filter(([, look]) => isIn(look.from, story))) });
+      const shown = GM_getValue(`shown:${old}`, []);
+      if (Array.isArray(shown)) GM_setValue(`shown:${key}`, shown.filter((item) => isIn(item.from, story)));
+      const place = GM_getValue(`place:${old}`, null);
+      if (place && isIn(place.from, story)) GM_setValue(`place:${key}`, place);
+    }
+  };
+  // The scraps are kept up to date as the story grows, since NovelAI lets go of the older ones.
+  const keepKnown = () => {
+    if (!known.key || Date.now() - knownAt < 20000) return;
+    const story = storyNow();
+    const key = storyKey();
+    if (story.trim().length < 80 || key !== known.key || since(known.from, story, '').length < 400) return;
+    knownAt = Date.now();
+    known.from = signs(story);
+    GM_setValue('whichStory', GM_getValue('whichStory', []).map((item) => (item.key === key ? { ...item, from: known.from } : item)));
+  };
 
   const isVisible = (el) => {
     const box = el.getBoundingClientRect();
@@ -744,7 +808,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
 
   const checkStory = () => {
     queued = false;
-    if (!tracker || !trackedEditor.isConnected || storyKey() !== trackedKey) return;
+    if (!tracker || !trackedEditor.isConnected || address() !== trackedKey) return;
     const text = readEditor(trackedEditor);
     const now = Date.now();
     if (now < settledAt) { // the story is still loading in
@@ -814,8 +878,9 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const followStory = () => {
     const editor = storyEditor();
     if (!editor) return;
-    if (storyKey() !== trackedKey) {
-      trackedKey = storyKey();
+    keepKnown();
+    if (address() !== trackedKey) {
+      trackedKey = address();
       startTracking(editor, readEditor(editor), Date.now() + 2500);
     } else if (editor !== trackedEditor) {
       // What NovelAI wrote may arrive along with the new editor, so the old text is
@@ -1157,7 +1222,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   let draftedPassage = '';
   const join = (parts) => parts.filter(Boolean).join(', ');
   // Ages are kept per story, so each one only needs setting once.
-  const ageKey = () => `ages:${storyKey()}`;
+  const ageKey = () => `ages:${address()}`;
   const castMember = (name) => sameName(cast, name);
   const ageOf = (person) => {
     const known = castMember(person.name);
@@ -1217,7 +1282,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const notesFor = (person) => {
     const { notes = '' } = (castMember(person.name) || {}).set || {};
     // With the face turned away, only the sentences about it go. The rest, such as their build, still shows.
-    const seen = facesAway(person) ? notes.split(/(?<=[.!?])\s+/).filter((line) => !FACIAL.test(line)).join(' ') : notes;
+    const covered = !person.shadow && !!overOf(person);
+    const seen = notes.split(/(?<=[.!?])\s+/).filter((line) => !(facesAway(person) && FACIAL.test(line)) && !(covered && /\b(?:shoulders?|arms|collarbones?)\b/i.test(line))).join(' ');
     return isYoung(person) && (SEXUAL.test(seen) || REVEALING.test(seen)) ? '' : seen;
   };
   const avoidFor = (person) => {
@@ -1226,6 +1292,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const { looks: usual = [] } = (castMember(person.name) || {}).set || {};
     const notNow = person.shadow ? [] : usual.filter((tag) => (HAIRDO.test(tag) || EYEWEAR.test(tag)) && !person.tags.includes(tag));
     if (person.tags.includes('hair up') && !person.shadow) notNow.push('hair down', 'ponytail', 'hair over shoulder');
+    if (headCovered(person) && storyHides('hair')) notNow.push('long hair', 'hair down', 'hair over shoulder');
+    if (!person.shadow && overOf(person) && person.tags.some((tag) => CUT_OFF.test(tag))) return [...new Set([...avoid, ...notNow, 'sleeveless', 'bare shoulders', 'bare arms'])].filter((tag) => (CUT_OFF.test(tag) || !person.tags.includes(tag)) && !(away && FACIAL.test(tag)));
     return [...new Set([...avoid, ...notNow, ...oppositesOf(person.tags)])].filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
   };
   const personText = (someone, withKind) => {
@@ -1235,15 +1303,18 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const word = { girl: 'woman', boy: 'man' }[kind] || 'adult';
     const ageTags = age >= 18 ? [`${age}-year-old ${word}`, 'adult']
       : age ? [`${age} years old`] : person.tags.filter((tag) => tag === 'adult');
-    const clothes = wornBy(person).filter((tag) => !hiddenSomewhere(tag));
-    const looks = looksOf(person).filter((tag) => !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
+    const under = underneath(person);
+    const clothes = wornBy(person).filter((tag) => !hiddenSomewhere(tag) && !under(tag));
+    const hood = headCovered(person);
+    const inHood = (tag) => hood && (HAIRDO.test(tag) || HAIR_SHAPE.test(tag));
+    const looks = looksOf(person).filter((tag) => !clothes.includes(tag) && !inHood(tag) && (withKind || !draft.tags.includes(tag)));
     const soft = looks.filter(outOfShot);
     const calm = Math.min(1.5, Math.max(0.3, +looksBox.value || 1));
     const weigh = (tags, weight) => (tags.length && weight !== 1 ? `${weight}::${tags.join(', ')} ::` : tags.join(', '));
     const { weights = {} } = (castMember(person.name) || {}).set || {};
     const byWeight = (tags) => [...new Set(tags.map((tag) => weights[tag] || 1))].map((own) => weigh(tags.filter((tag) => (weights[tag] || 1) === own), +(own * calm).toFixed(2)));
     const avoid = avoidFor(person);
-    const rest = person.tags.filter((tag) => !looks.includes(tag) && !hiddenSomewhere(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !(age && AGED.test(tag)) && !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
+    const rest = person.tags.filter((tag) => !looks.includes(tag) && !inHood(tag) && !under(tag) && !hiddenSomewhere(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !(age && AGED.test(tag)) && !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
     const strong = join([...ageTags, ...cutFirst(clothes.filter((tag) => !quietGarment(tag)), person)]);
     const push = Math.min(2, Math.max(1, +pushBox.value || 1));
     const notes = notesFor(person);
@@ -1738,6 +1809,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const summaryFor = (view, text) => (view === 'pov' ? text : view === 'with' ? text.replace(/\b(the) viewer\b/gi, (all, the) => `${the} ${myWord()}`) : withoutViewer(text));
   const HANDS_ON = /\bviewer(?:['’]s (?:hands?|fingers|arms?)\b|[^.]*\b(?:unbuckl|hold|touch|reach|grab|hand(?:s|ing) |pull|push|carr|catch|lift|help|wip|bandag|strok|pat(?:s|ting)|offer|pass(?:es|ing) |pour|open))/i;
+  const FACING = /^(?:face-to-face|facing each other)$/;
   const applyView = (view, again) => {
     const drop = (group, test) => {
       group.tags = group.tags.filter((tag) => !test(tag));
@@ -1775,7 +1847,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     else for (const group of [draft, ...draft.people]) {
       drop(group, (tag) => TOGETHER.test(tag) || (isLoose(group, tag) && alone(myKind) && words[myKind].test(tag)));
     }
-    drop(draft, (tag) => PEOPLE.test(tag));
+    drop(draft, (tag) => PEOPLE.test(tag) || (!both && draft.people.length === 1 && FACING.test(tag)));
     if (both) draft.people.push(draft.me);
     const kinds = ['girl', 'boy', 'other'].map((kind) => [kind, draft.people.filter((person) => person.tags.includes(kind)).length]);
     draft.tags.unshift(...kinds.filter(([, count]) => count).map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 ? ['solo'] : []), ...(view === 'pov' ? ['pov', ...(HANDS_ON.test(draft.fullSummary) ? ['pov hands'] : [])] : []));
@@ -1965,7 +2037,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const PLACES = Object.entries({
     out: ['street|road|pavement|sidewalk|lane|avenue', 'alley|alleyway', 'park', 'garden|yard|courtyard', 'forest|woods|woodland', 'beach|shore', 'drawbridge', 'bridge|footbridge', 'rooftop|roof', 'balcony|terrace', 'parking lot|car park', 'pier|dock|docks|wharf|quay|harbour|harbor|jetty', 'field|meadow', 'market', 'town square|square|plaza', 'graveyard|cemetery|churchyard', 'hill|hillside|mountainside', 'driveway', 'riverbank|towpath'],
     room: ['kitchen', 'living room|sitting room|lounge|front room', 'bedroom', 'bathroom|toilet|toilets', 'hallway|hall|corridor|landing', 'stairs|staircase|stairwell', 'office|study', 'basement|cellar', 'attic|loft', 'lobby|foyer', 'elevator|lift', 'ballroom', 'dining room', 'locker room|changing room', 'garage', 'prison cell|cell', 'throne room', 'belfry|bell tower'],
-    building: ['pool|swimming pool|swimming baths', 'church|chapel|cathedral', 'warehouse', 'hotel', 'restaurant|diner|takeaway', 'cafe|café|coffee shop', 'bar (place)|pub|bar|tavern|inn', 'shop|store|supermarket', 'house|cottage|mansion|villa|safe house|safehouse', 'apartment|flat', 'hospital', 'library', 'museum', 'train station|station|platform', 'airport', 'school', 'castle|palace', 'theater|theatre|cinema', 'nightclub|club', 'bank', 'embassy', 'factory', 'barn', 'cabin|hut', 'tent', 'gym'],
+    building: ['mall|shopping mall|shopping centre|shopping center|shopping arcade', 'pool|swimming pool|swimming baths', 'church|chapel|cathedral', 'warehouse', 'hotel', 'restaurant|diner|takeaway', 'cafe|café|coffee shop', 'bar (place)|pub|bar|tavern|inn', 'shop|store|supermarket', 'house|cottage|mansion|villa|safe house|safehouse', 'apartment|flat', 'hospital', 'library', 'museum', 'train station|station|platform', 'airport', 'school', 'castle|palace', 'theater|theatre|cinema', 'nightclub|club', 'bank', 'embassy', 'factory', 'barn', 'cabin|hut', 'tent', 'gym'],
   }).flatMap(([kind, groups]) => groups.map((words) => ({ kind, tag: words.split('|')[0], words: words.split('|').filter((word) => !/\(/.test(word)) })));
   const OUTSIDE = { kind: 'out', tag: 'outdoors', words: ['outside', 'outdoors'] };
   const PLACE_WORD = PLACES.flatMap(({ words }) => words).sort((a, b) => b.length - a.length).join('|');
@@ -1979,6 +2051,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     let here = null;
     let since = ''; // what's told from the moment they got there
     let cut = false; // a new scene began
+    let outer = null; // the shopping centre a shop is in
     const left = [];
     const names = cast.map((person) => person.name.split(' ')[0]).filter((name) => /^[A-Z]\w+$/.test(name));
     const someone = new RegExp(`\\b(?:i|we|she|he|${names.join('|') || 'we'})\\b`, 'i');
@@ -1993,14 +2066,25 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         for (const { arrives, words } of steps) {
           const spot = { ...placeNamed(words[words.length - 1]), said: words[0].toLowerCase(), told: said.replace(/\s+/g, ' ').replace(/^[~\s]+/, '').trim().slice(0, 200) };
           const old = here && here.tag !== spot.tag ? here : null;
-          if (!arrives) { left.push(spot); if (here && here.tag === spot.tag) here = null; since = `${said} `; continue; }
-          if (old && !(spot.kind === 'room' && old.kind === 'building')) left.push(old);
+          if (!arrives) {
+            left.push(spot);
+            const from = here;
+            since = `${said} `;
+            if (!from || from.tag === spot.tag) here = spot.kind !== 'building' ? null : outer && outer.tag !== spot.tag ? { ...outer, told: spot.told, implied: true } : { ...OUTSIDE, said: 'outside', told: spot.told, implied: true };
+            outer = null;
+            continue;
+          }
+          if (spot.tag === 'mall' || spot.kind === 'out') outer = null;
+          else if (here && here.tag === 'mall') outer = here;
+          if (old && !(spot.kind === 'room' && old.kind === 'building') && old !== outer && !old.implied) left.push(old);
           for (let i = left.length - 1; i >= 0; i -= 1) if (left[i].tag === spot.tag) left.splice(i, 1); // back again
           if (!here || here.tag !== spot.tag) since = `${said} `;
           here = spot;
         }
       }
     }
+    // Out of the door is only a guess at where they are, so it doesn't last, and a ride beats it.
+    if (here && here.implied && (since.length > 600 || RIDES.test(since))) here = null;
     return { here, left: left.slice(-6), since, cut };
   };
   // A long dinner outlasts the page: NovelAI's editor lets go of the line where they walked in. So the place is saved,
@@ -2008,6 +2092,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const placeKey = () => `place:${storyKey()}`;
   const keepPlace = (spots, driving) => {
     const story = storyNow();
+    if (spots.here && spots.here.implied) { GM_setValue(placeKey(), null); return spots; }
     if (spots.here) {
       const { kind, tag, words, said, told } = spots.here;
       GM_setValue(placeKey(), { kind, tag, words, said, told, from: signs(story), size: story.length });
@@ -2399,7 +2484,38 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // The first few words count for most, so the cut of the main garment goes straight after it, along with what that
   // cut leaves on show. Said last, NovelAI reads "red dress, ribbed dress" and draws the usual one.
   const ON_SHOW = [[/^(?:sleeveless|strapless)\b/, ['bare shoulders', 'bare arms']], [/^off[ -]shoulder\b/, ['bare shoulders']], [/^(?:backless|back cutout)\b/, ['bare back']], [/^crop top$|^cropped\b/, ['midriff']]];
+  const SLEEVED = /\b(?:coat|jacket|blazer|cardigan|hoodie|robe)$/;
+  const CUT_OFF = /^(?:sleeveless|strapless|halter|off[ -]shoulder)\b|^bare (?:shoulders|arms)$|^short sleeves$/;
+  const HEAD_COVER = /^hood up$|\b(?:headscarf|hijab|helmet|balaclava)$/;
+  const headCovered = (person) => !person.shadow && person.tags.some((tag) => HEAD_COVER.test(tag) && !/^(?:unworn|holding|carrying)\b/.test(tag));
+  const overOf = (person) => person.tags.find((tag) => SLEEVED.test(tag) && !/^(?:sleeveless|unworn|holding|carrying|open)\b/.test(tag));
+  // Pulled on over the head, or done up, it hides the front as well. Otherwise it hangs open and shows what's under it.
+  const DONE_UP = /\bhoodie$|^(?:buttoned|zipped|closed|belted|done-up)\b/;
+  const closedOver = (person) => { const over = overOf(person); return !!over && [over, ...person.tags.filter((tag) => /^(?:buttoned|zipped|closed|belted|done-up)\b/.test(tag))].some((tag) => DONE_UP.test(tag)) && !person.tags.some((tag) => /^(?:open|unzipped|unbuttoned) |\bopen$/.test(tag)) ? over : ''; };
+  const HIDDEN = '(?:hidden|hid|concealed|covered|out of sight|tucked)';
+  const storyHides = (noun) => {
+    const last = storyNow().replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/(?<=[.!?])\s+|\n+/).filter((line) => new RegExp(`\\b${asPattern(noun)}\\b`, 'i').test(line) && new RegExp(`\\b(?:${HIDDEN}|show(?:s|ed|ing)?|visible|dr[ae]w)\\b`, 'i').test(line)).pop() || '';
+    return new RegExp(`\\b${asPattern(noun)}\\b[^.!?,]{0,40}\\b${HIDDEN}\\b`, 'i').test(last);
+  };
+  // Worn, but nobody could see it. It stays in the saved outfit for when the coat comes off.
+  const underneath = (person) => {
+    const over = overOf(person);
+    if (!over) return () => false;
+    const closed = closedOver(person);
+    return (tag) => tag !== over && !SLEEVED.test(tag) && (CUT_OFF.test(tag)
+      || (closed && /\bholster$|\b(?:neck)?tie$|^turtleneck|\bneckline$|^collared\b/.test(tag))
+      || (/\bholster$/.test(tag) && storyHides('holster')));
+  };
+  const HAIR_SHAPE = /^(?:(?:very |absurdly )?long|big|flowing|messy|curly|wavy|straight) hair$/;
   const cutFirst = (clothes, person) => {
+    const over = overOf(person);
+    if (over && !person.shadow) {
+      const bare = person.tags.some((tag) => CUT_OFF.test(tag) && !/^short/.test(tag));
+      const under = underneath(person);
+      const seen = clothes.filter((tag) => !under(tag) && tag !== over);
+      const sleeves = bare && !clothes.some((tag) => /\bsleeves\b/.test(tag)) ? ['long sleeves'] : [];
+      return closedOver(person) || bare ? [...(clothes.includes(over) ? [over] : []), ...sleeves, ...seen] : clothes.filter((tag) => !under(tag));
+    }
     const main = clothes.find((tag) => BODY.test(tag));
     if (clothes.some((tag) => /\b(?:coat|jacket|blazer|cardigan|hoodie|robe)$/.test(tag))) return clothes.filter((tag) => !/^bare (?:shoulders|arms)$/.test(tag)); // under a coat, neither is seen
     if (!main || clothes.some((tag) => OVER.test(tag))) return clothes;
@@ -2604,15 +2720,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const alone = cast.filter((other) => other.on && !isMe(other.name)).length < 2;
     const called = new RegExp(`\\b${asPattern(name.split(' ')[0])}\\b`, 'i');
     const she = kind === 'boy' ? /\b(?:he|his)\b/i : /\b(?:she|her)\b/i;
-    let place = '';
     let started = false;
     for (const { his, text } of lines) {
       let about = false; // hair was mentioned just before, so "it" can be her hair
       for (const said of text.split(/(?<=[.!?;])\s+/)) {
         const fresh = said.match(NEW_SCENE);
         if (fresh && !/minute|meanwhile|^\W*later/i.test(fresh[0])) { now.hair = null; now.eyes = now.eyes && 'on'; started = true; }
-        const went = [...said.matchAll(ARRIVES)].map((found) => found.slice(1).filter(Boolean)).pop();
-        if (went) { const tag = placeNamed(went[went.length - 1]).tag; if (place && tag !== place && now.eyes === 'off') now.eyes = 'on'; place = tag; }
         const hers = called.test(said) || (!his && narrates ? alone && /\b(?:I|my)\b/i.test(said) : alone && she.test(said) && !/\b(?:a|an|the) (?:\w+ )?(?:woman|girl|man|boy|waitress|waiter|stranger|guard|nurse)\b/i.test(said));
         const hair = HAIR.test(said);
         if (hers) {
@@ -2674,6 +2787,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return out;
   }).join(' ').replace(/\s+([.,])/g, '$1').trim();
+  const TEXTURE = /^(?:curly|wavy|straight) hair$/;
   const applySet = (someone) => {
     const person = applyLooks(someone);
     const known = castMember(person.name);
@@ -2683,7 +2797,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const kept = looks.filter((tag) => !dropped.includes(tag));
     const part = (tag) => HUE.test(tag) && (tag.match(COLOURED) || [])[1];
     const fixed = kept.map(part).filter(Boolean);
-    const drafted = person.tags.filter((tag) => !looks.some((look) => tag === `no ${look}`) && !fixed.includes(part(tag))
+    const drafted = person.tags.filter((tag) => !looks.some((look) => tag === `no ${look}`) && !fixed.includes(part(tag)) && !(TEXTURE.test(tag) && looks.some((look) => TEXTURE.test(look)))
       && !(kind && PEOPLE.test(tag)));
     const tags = [...(kind ? [kind] : []), ...kept, ...drafted];
     return { ...person, tags: [...new Set(person.worn || tags.some((tag) => CLOTHING.test(tag)) ? tags : [...tags, ...clothes])] };
@@ -3022,6 +3136,19 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         for (const key of ['tags', 'worn', 'left']) person[key] = person[key].filter((tag) => !wrong(tag));
         person.loose = person.loose.filter((item) => !wrong(item.tag)).map((item) => (item.near && wrong(item.near) ? { ...item, near: null } : item));
       }
+      for (const person of draft.people.filter((other) => !isMe(other.name))) {
+        const under = underneath(person);
+        const theirs = (tag) => wornBy(person).includes(tag) || under(tag);
+        draft.tags = draft.tags.filter((tag) => !theirs(tag));
+        draft.loose = draft.loose.filter((item) => !theirs(item.tag));
+        for (const shot of draft.shots) shot.tags = shot.tags.filter((tag) => !under(tag));
+      }
+      // The player is out of these, so "man in profile on the right" would draw a stranger.
+      if (view !== 'in' && drawnPeople.length === 1) {
+        const mine = ((castMember(me) || {}).set || {}).kind || '';
+        const word = { boy: /\b(?:man|men|boy|guy|couple|both|two (?:people|figures))\b/i, girl: /\b(?:woman|women|girl|lady|couple|both|two (?:people|figures))\b/i }[mine];
+        if (word && !drawnPeople[0].tags.includes(mine)) for (const shot of draft.shots.filter((item) => !item.both)) shot.tags = shot.tags.filter((tag) => !word.test(tag) && !FACING.test(tag));
+      }
       if (drawnPeople.length === 1 && draft.people.length === 1) {
         const [person] = draft.people;
         const stray = (noun) => { const kind = kindOf(plainWords(noun)); return !person.tags.some((tag) => kind.test(tag)); };
@@ -3133,7 +3260,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const text = editor ? readEditor(editor) : '';
     const passage = tracker && text ? lastPassage(text, tracker.find(text)) : null;
     const scene = passage || (text.trim() && storyEnding(text));
-    return scene ? `${storyKey()} ${squash(scene)}` : '';
+    return scene ? `${address()} ${squash(scene)}` : '';
   };
   let tickTrouble = ''; // which part of the once-a-second check went wrong, if any
   let readyFor = ''; // the passage an automatic draft was made for
