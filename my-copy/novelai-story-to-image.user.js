@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.35
+// @version      0.7.36
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.35';
+  const VERSION = '0.7.36';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -99,14 +99,16 @@
 
   // ---- Reading an editor ----
   // ProseMirror's own copy is used first: the page can also hold placeholder text.
+  // A lone ~ at the very end is only a place kept for the player's next turn, so it isn't part of the story yet.
+  const withoutMark = (text) => text.replace(/(^|\n)[ \t]*~\s*$/, '');
   const readEditor = (el) => {
     for (const source of [el, el.wrappedJSObject]) {
       try {
         const node = source && source.pmViewDesc && source.pmViewDesc.node;
-        if (node) return String(node.textBetween(0, node.content.size, '\n', ''));
+        if (node) return withoutMark(String(node.textBetween(0, node.content.size, '\n', '')));
       } catch (error) { /* not readable from here */ }
     }
-    return [...el.children].map((child) => child.textContent).join('\n');
+    return withoutMark([...el.children].map((child) => child.textContent).join('\n'));
   };
 
   const storyEditor = () => (onStory()
