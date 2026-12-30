@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.40
+// @version      0.7.41
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.40';
+  const VERSION = '0.7.41';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -51,7 +51,7 @@
   const page = document;
   // Violentmonkey can lose a setting around an update, so NovelAI's own storage in this browser holds a
   // second copy, and that copy is read first. The token and the story's text are never copied there.
-  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|ages|book):/;
+  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|ages|book|style|artists?):/;
   const copyOf = (key) => `story-to-image:${key}`;
   const store = (key, value) => {
     GM_setValue(key, value);
@@ -100,7 +100,7 @@
     const same = known.url === url && known.key;
     if (same && idHere()) return known.key;
     const story = storyNow();
-    if (story.trim().length < 80) return same ? known.key : url;
+    if (story.trim().length < 80) return same ? known.key : ((idHere() && GM_getValue('whichStory', []).find((item) => item.ids.includes(idHere()))) || { key: url }).key;
     if (same && isIn(known.from, story)) return known.key;
     return knowStory(url, story);
   };
@@ -879,6 +879,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const editor = storyEditor();
     if (!editor) return;
     keepKnown();
+    if (styleFor && styleFor !== storyKey()) { showStyle(); showSize(); } // another story, with the panel left open
     if (address() !== trackedKey) {
       trackedKey = address();
       startTracking(editor, readEditor(editor), Date.now() + 2500);
@@ -1029,7 +1030,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   speechLabel.append(speechBox, 'Leave out speech');
   const styleBox = make('input', FIELD);
   styleBox.placeholder = 'Such as watercolor, soft lighting';
-  const styleLabel = make('div', '', 'Art style (goes at the front of every prompt)');
+  const styleLabel = make('div', '', 'Art style for this story (goes at the front of every prompt)');
   const styleHint = () => folds.style.hint(styleText() || 'none');
   // Artists use Danbooru's own spelling. Anything after a comma goes in as ordinary tags.
   const ARTISTS = ['aroma_sensei', 'beanis', 'beeeeen', 'billyhhyb', 'dandon_fuga', 'enami_katsumi', 'kinkyjimmy, realistic', 'kittew', 'meekohopanes', 'mistermagnolia',
@@ -1045,9 +1046,28 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const artistAdd = make('button', BUTTON + DARK, 'Add');
   const artistAddRow = make('div', 'display:flex;gap:8px;');
   artistAddRow.append(artistNew, artistAdd);
+  // Every story keeps its own artists and style. The first time, it takes a copy of the ones used last, so nothing starts blank.
+  const ownKey = () => { const key = storyKey(); return idHere() || key.includes('#') ? key : ''; };
+  const loadOwn = (name, other) => {
+    const key = ownKey();
+    if (!key) return load(name, other);
+    const own = load(`${name}:${key}`, undefined);
+    if (own !== undefined) return own;
+    const last = load(name, other);
+    store(`${name}:${key}`, last);
+    return last;
+  };
+  const storeOwn = (name, value) => {
+    store(name, value);
+    const key = ownKey();
+    if (key) store(`${name}:${key}`, value);
+  };
+  let styleFor = '';
+  const showStyle = () => { styleFor = storyKey(); styleBox.value = loadOwn('style', ''); showArtists(); };
   const showArtists = () => {
-    const artists = load('artists', ARTISTS);
-    const picked = artists.includes(load('artist', '')) ? load('artist', '') : '';
+    const artists = loadOwn('artists', ARTISTS);
+    const last = loadOwn('artist', '');
+    const picked = artists.includes(last) ? last : '';
     artistPick.replaceChildren(...['', ...artists].map((name) => {
       const option = make('option', '', name || 'No artist');
       option.value = name;
@@ -1056,12 +1076,12 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     artistPick.value = picked;
     show(artistRemove, picked ? '' : 'none');
   };
-  const pickArtist = (name) => { store('artist', name); showArtists(); showSize(); };
+  const pickArtist = (name) => { storeOwn('artist', name); showArtists(); showSize(); };
   const addArtist = () => {
     const name = artistNew.value.replace(/[|{}[\]"]|::/g, '').replace(/^\s*artist:/i, '').split(',').map((part) => part.trim()).filter(Boolean).join(', ').toLowerCase();
     if (!name) return;
-    const artists = load('artists', ARTISTS);
-    if (!artists.includes(name)) store('artists', [...artists, name].sort((a, b) => a.localeCompare(b, 'en')));
+    const artists = loadOwn('artists', ARTISTS);
+    if (!artists.includes(name)) storeOwn('artists', [...artists, name].sort((a, b) => a.localeCompare(b, 'en')));
     artistNew.value = '';
     pickArtist(name);
   };
@@ -1292,9 +1312,10 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const { looks: usual = [] } = (castMember(person.name) || {}).set || {};
     const notNow = person.shadow ? [] : usual.filter((tag) => (HAIRDO.test(tag) || EYEWEAR.test(tag)) && !person.tags.includes(tag));
     if (person.tags.includes('hair up') && !person.shadow) notNow.push('hair down', 'ponytail', 'hair over shoulder');
+    if (!person.shadow && closedOver(person)) notNow.push('open clothes', `open ${closedOver(person).split(' ').pop()}`, 'unzipped');
     if (headCovered(person) && storyHides('hair')) notNow.push('long hair', 'hair down', 'hair over shoulder');
-    if (!person.shadow && overOf(person) && person.tags.some((tag) => CUT_OFF.test(tag))) return [...new Set([...avoid, ...notNow, 'sleeveless', 'bare shoulders', 'bare arms'])].filter((tag) => (CUT_OFF.test(tag) || !person.tags.includes(tag)) && !(away && FACIAL.test(tag)));
-    return [...new Set([...avoid, ...notNow, ...oppositesOf(person.tags)])].filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
+    if (!person.shadow && overOf(person) && person.tags.some((tag) => CUT_OFF.test(tag))) return [...new Set([...avoid, ...notNow, 'sleeveless', 'bare shoulders', 'bare arms'])].filter((tag) => (CUT_OFF.test(tag) || !person.tags.includes(tag)) && !(away && FACIAL.test(tag) && !(person.shadow && CHIN.test(tag))));
+    return [...new Set([...avoid, ...notNow, ...oppositesOf(person.tags)])].filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag) && !(person.shadow && CHIN.test(tag))));
   };
   const personText = (someone, withKind) => {
     const person = decent(someone);
@@ -1303,23 +1324,24 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const word = { girl: 'woman', boy: 'man' }[kind] || 'adult';
     const ageTags = age >= 18 ? [`${age}-year-old ${word}`, 'adult']
       : age ? [`${age} years old`] : person.tags.filter((tag) => tag === 'adult');
+    const low = below(person);
     const under = underneath(person);
     const clothes = wornBy(person).filter((tag) => !hiddenSomewhere(tag) && !under(tag));
     const hood = headCovered(person);
     const inHood = (tag) => hood && (HAIRDO.test(tag) || HAIR_SHAPE.test(tag));
     const looks = looksOf(person).filter((tag) => !clothes.includes(tag) && !inHood(tag) && (withKind || !draft.tags.includes(tag)));
-    const soft = looks.filter(outOfShot);
+    const soft = looks.filter((tag) => outOfShot(tag) || (person.shadow && CHIN.test(tag)));
     const calm = Math.min(1.5, Math.max(0.3, +looksBox.value || 1));
     const weigh = (tags, weight) => (tags.length && weight !== 1 ? `${weight}::${tags.join(', ')} ::` : tags.join(', '));
     const { weights = {} } = (castMember(person.name) || {}).set || {};
     const byWeight = (tags) => [...new Set(tags.map((tag) => weights[tag] || 1))].map((own) => weigh(tags.filter((tag) => (weights[tag] || 1) === own), +(own * calm).toFixed(2)));
     const avoid = avoidFor(person);
     const rest = person.tags.filter((tag) => !looks.includes(tag) && !inHood(tag) && !under(tag) && !hiddenSomewhere(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !(age && AGED.test(tag)) && !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
-    const strong = join([...ageTags, ...cutFirst(clothes.filter((tag) => !quietGarment(tag)), person)]);
+    const strong = join([...ageTags, ...cutFirst(clothes.filter((tag) => !quietGarment(tag) && !low(tag)), person)]);
     const push = Math.min(2, Math.max(1, +pushBox.value || 1));
     const notes = notesFor(person);
-    const tags = join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, ...byWeight(looks.filter((tag) => !soft.includes(tag))), ...rest, weigh([...clothes.filter(quietGarment), ...soft], Math.min(0.5, calm)), person.shadow && '-1::face, eyes, looking at viewer ::', avoid.length && `${AVOID_WEIGHT}::${avoid.join(', ')} ::`]);
-    return [tags, notes].filter(Boolean).join('. ');
+    const tags = join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, ...byWeight(looks.filter((tag) => !soft.includes(tag))), ...rest, weigh([...clothes.filter((tag) => quietGarment(tag) || low(tag)), ...soft], Math.min(0.5, calm)), person.shadow && '-1::face, eyes, looking at viewer ::', avoid.length && `${AVOID_WEIGHT}::${avoid.join(', ')} ::`]);
+    return [tags, closedNote(person) ? notes.replace(/[.\s]+$/, '') : notes, closedNote(person)].filter(Boolean).join('. ');
   };
   // The outfit of the last picture used, so an invented dress stays the same dress.
   const outfitKey = () => `outfits:${storyKey()}`;
@@ -1966,6 +1988,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     });
     return [...new Set(out)];
   };
+  const CHIN = /\b(?:facial hair|beard|stubble|goatee|m[ou]+stache|sideburns)$/;
   const FACIAL = /\b(?:eyes?|eyewear|glasses|sunglasses|monocle|lips|lipstick|makeup|mole|freckles|beard|stubble|goatee|m[ou]+stache|sideburns|facial|eyebrows?|eyelashes|nose|mouth|cheeks?|face|teeth|forehead|bangs)\b/;
   const VIEWER = /\bviewer\b/i;
   const POSES = /^(?:Doing|Body):/;
@@ -2488,7 +2511,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const CUT_OFF = /^(?:sleeveless|strapless|halter|off[ -]shoulder)\b|^bare (?:shoulders|arms)$|^short sleeves$/;
   const HEAD_COVER = /^hood up$|\b(?:headscarf|hijab|helmet|balaclava)$/;
   const headCovered = (person) => !person.shadow && person.tags.some((tag) => HEAD_COVER.test(tag) && !/^(?:unworn|holding|carrying)\b/.test(tag));
-  const overOf = (person) => person.tags.find((tag) => SLEEVED.test(tag) && !/^(?:sleeveless|unworn|holding|carrying|open)\b/.test(tag));
+  // Pushed up, pulled down, slipping off or on bare skin that shows, it isn't covering anything.
+  const NOT_COVERING = /\b(?:lift|lifted|lifting|pulled|pull|down|aside|off[ -]shoulders?|slipping|undressing|nude|naked|topless|breasts?|cleavage|nipples|underwear|panties|bra|see-through)\b/;
+  const overOf = (person) => person.tags.some((tag) => NOT_COVERING.test(tag) && !/\bhair\b|^look/.test(tag) && !((castMember(person.name) || {}).set || { looks: [] }).looks.includes(tag)) ? undefined : person.tags.find((tag) => SLEEVED.test(tag) && !/^(?:sleeveless|unworn|holding|carrying|open)\b/.test(tag));
   // Pulled on over the head, or done up, it hides the front as well. Otherwise it hangs open and shows what's under it.
   const DONE_UP = /\bhoodie$|^(?:buttoned|zipped|closed|belted|done-up)\b/;
   const closedOver = (person) => { const over = overOf(person); return !!over && [over, ...person.tags.filter((tag) => /^(?:buttoned|zipped|closed|belted|done-up)\b/.test(tag))].some((tag) => DONE_UP.test(tag)) && !person.tags.some((tag) => /^(?:open|unzipped|unbuttoned) |\bopen$/.test(tag)) ? over : ''; };
@@ -2505,6 +2530,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return (tag) => tag !== over && !SLEEVED.test(tag) && (CUT_OFF.test(tag)
       || (closed && /\bholster$|\b(?:neck)?tie$|^turtleneck|\bneckline$|^collared\b/.test(tag))
       || (/\bholster$/.test(tag) && storyHides('holster')));
+  };
+  // The clothes a closed layer covers are said quietly, and a plain sentence says how they're worn.
+  const below = (person) => (person.shadow || !closedOver(person) ? () => false : (tag) => BODY.test(tag) && tag !== closedOver(person));
+  const closedNote = (person) => {
+    const over = !person.shadow && closedOver(person);
+    if (!over) return '';
+    const long = person.tags.find((tag) => /\b(?:dress|gown|skirt|sundress|minidress|miniskirt)$/.test(tag) && !underneath(person)(tag));
+    return `The ${over} is closed at the front${long ? ` and covers the ${long}, with only the hem showing below it` : ' and covers everything under it'}`;
   };
   const HAIR_SHAPE = /^(?:(?:very |absurdly )?long|big|flowing|messy|curly|wavy|straight) hair$/;
   const cutFirst = (clothes, person) => {
@@ -2768,10 +2801,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return { ...person, tags: [...new Set([...person.tags.filter((tag) => !gone.includes(tag) && !(hair && HAIRDO.test(tag)) && !(gone.some((own) => EYEWEAR.test(own)) && EYEWEAR.test(tag))), ...add, ...gone.map((tag) => `no ${tag}`)])] };
   };
   // Takes a garment out of "wearing a black hoodie over a red dress" when it isn't one of theirs.
-  const undress = (text, stray, man) => text.split(/(?<=[.!?])\s+/).map((line) => {
+  const undress = (text, stray, man, hidden = () => false) => text.split(/(?<=[.!?])\s+/).map((line) => {
     const word = '(?!(?:and|over|under|beneath|with|in|wearing|a|an|the|her|his)\\b)[a-z-]+';
     const thing = (noun) => `(?:(?:an?|the|her|his) )?(?:${word} ){0,3}?${noun}\\b`;
-    const nouns = [...new Set((line.toLowerCase().match(/[a-z-]+/g) || []).filter((noun) => (BODY.test(noun) || OVER.test(noun)) && stray(noun)))];
+    const nouns = [...new Set((line.toLowerCase().match(/[a-z-]+/g) || []).filter((noun) => ((BODY.test(noun) || OVER.test(noun)) && stray(noun)) || hidden(noun)))];
     let out = line;
     for (const noun of nouns) {
       const at = out.toLowerCase().search(new RegExp(`\\b${noun}\\b`));
@@ -3114,7 +3147,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const dressed = book.length ? garments.filter((tag) => new RegExp(`\\b${asPattern(plainWords(tag).split(' ').pop().replace(/s$/, ''))}`, 'i').test(plainWords(storyNow()))) : garments;
         const doing = answer.unseen.filter((tag) => !garments.includes(tag) && !GAZE.test(tag) && !isFace(tag)).slice(0, 4);
         const person = polish(applySet(applyOutfit({ name, tags: doing }, dressed.length ? [{ name, from: 'story', tags: dressed }] : [], answer.states)));
-        return { ...person, shadow: true, tags: [...person.tags.filter((tag) => !FACIAL.test(tag)), 'facing away', 'head out of frame'] };
+        return { ...person, shadow: true, tags: [...person.tags.filter((tag) => !FACIAL.test(tag) || CHIN.test(tag)), 'facing away', 'head out of frame'] };
       };
       draft = {
         ...main,
@@ -3153,7 +3186,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const [person] = draft.people;
         const stray = (noun) => { const kind = kindOf(plainWords(noun)); return !person.tags.some((tag) => kind.test(tag)); };
         if (person.tags.some((tag) => GARMENT.test(tag))) {
-          answer.summary = undress(answer.summary, stray, person.tags.includes('boy'));
+          const under = underneath(person);
+          const noun = (tag) => tag.split(' ').pop();
+          const seen = person.tags.filter((tag) => !under(tag)).map(noun);
+          const lost = person.tags.filter((tag) => under(tag) && !/^bare /.test(tag)).map(noun).filter((word) => !seen.includes(word));
+          answer.summary = undress(answer.summary, stray, person.tags.includes('boy'), (word) => lost.includes(word));
           const story = plainWords(storyNow());
           draft.tags = draft.tags.filter((tag) => !(OVER.test(tag) && stray(tag.split(' ').pop()) && !new RegExp(`\\b${asPattern(tag.split(' ').pop())}`, 'i').test(story)));
         }
@@ -3237,8 +3274,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       });
     }
     speechBox.checked = load('dropSpeech', true);
-    styleBox.value = load('style', '');
-    showArtists();
+    showStyle();
     meBox.value = load('me', 'Ryan');
     meMode.value = load('meMode', 'auto');
     readBox.value = load('read', '48000');
@@ -3487,12 +3523,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   on(sceneBox, 'input', showSize);
   on(artistPick, 'change', () => pickArtist(artistPick.value));
   on(artistRemove, 'click', () => {
-    store('artists', load('artists', ARTISTS).filter((name) => name !== artistPick.value));
+    storeOwn('artists', loadOwn('artists', ARTISTS).filter((name) => name !== artistPick.value));
     pickArtist('');
   });
   on(artistAdd, 'click', addArtist);
   on(artistNew, 'keydown', (event) => { if (event.key === 'Enter') addArtist(); });
-  on(styleBox, 'input', () => { store('style', styleBox.value); showSize(); });
+  on(styleBox, 'input', () => { storeOwn('style', styleBox.value); showSize(); });
   on(speechBox, 'change', () => { store('dropSpeech', speechBox.checked); choose(chosen); });
   on(copyButton, 'click', () => {
     if (stopYoung()) return;
@@ -3526,7 +3562,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // ---- Test report ----
   // Everything needed to replay a draft somewhere else, in one file. It is saved to his own computer and
   // sent nowhere. The token is never put in, and is taken out again if it turns up inside anything else.
-  const settingsNow = () => Object.fromEntries(['style', 'artists', 'me', 'meMode', 'read', 'mix', 'auto', 'generate', 'ban', 'instruction', 'framing', 'shuffle', 'keepOut', 'push', 'looksPush', 'shotPush', 'dropSpeech', 'loop'].map((key) => [key, load(key, null)]));
+  const settingsNow = () => Object.fromEntries(['style', 'artist', 'artists', 'me', 'meMode', 'read', 'mix', 'auto', 'generate', 'ban', 'instruction', 'framing', 'shuffle', 'keepOut', 'push', 'looksPush', 'shotPush', 'dropSpeech', 'loop'].map((key) => [key, /^(?:style|artists?)$/.test(key) ? loadOwn(key, key === 'artists' ? ARTISTS : '') : load(key, null)]));
   const lorebookNow = (editor) => {
     try {
       const book = findLorebook(editor);
