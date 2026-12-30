@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.33
+// @version      0.7.34
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.33';
+  const VERSION = '0.7.34';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -203,11 +203,21 @@
     return last ? line + last.index + last[0].length : line;
   };
 
+  // Where the speech around this point opens, or -1 if nobody is speaking there.
+  const speechAt = (text, at) => {
+    const line = text.lastIndexOf('\n', at - 1) + 1;
+    const before = text.slice(line, at);
+    if ((before.match(/"/g) || []).length % 2) return line + before.lastIndexOf('"');
+    return before.lastIndexOf('“') > before.lastIndexOf('”') ? line + before.lastIndexOf('“') : -1;
+  };
   const lastPart = (text, limit) => {
     if (text.length <= limit) return text;
     const cut = text.slice(-limit);
     const next = cut.search(/\n|[.!?…]["”’')]*\s/);
-    return next < 0 ? cut : cut.slice(next).replace(/^[.!?…"”’')\s]+/, '');
+    const kept = next < 0 ? cut : cut.slice(next).replace(/^[.!?…"”’')\s]+/, '');
+    // Starting in the middle of what somebody says would take the speech for the story, so it starts after it.
+    const rest = speechAt(text, text.length - kept.length) < 0 ? -1 : kept.search(/["”\n]/);
+    return rest < 0 ? kept : kept.slice(rest + 1).trimStart() || kept;
   };
 
   // In text adventures, the user's own turns are lines that start with ">".
@@ -236,6 +246,7 @@
     if (!place) return null;
     const begins = place.start + text.slice(place.start, place.end).search(/\S/);
     let from = sentenceStart(text, begins);
+    if (speechAt(text, from) >= 0) from = speechAt(text, from);
     let scene = afterSceneBreak(text.slice(from, place.end));
     if (scene.trim().length < SHORT_PASSAGE && scene.length === place.end - from) {
       from = text.lastIndexOf('\n', Math.max(0, from - 2)) + 1;
@@ -322,10 +333,10 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
 
   // The model's own chat layout, with its thinking step left empty and the
   // answer already started, so it replies in the expected two lines.
-  const modelPrompt = (scene, { older, recent, clothes, moves, where }, looks, extra, matches) => {
+  const modelPrompt = (scene, { older, recent, clothes, moves, where, turns = (text) => text }, looks, extra, matches) => {
     const [lead, moment] = splitScene(scene);
     const plain = (text) => text.replace(/<\|?[^<>\n]*>|\[gMASK\]/g, ' ');
-    return `[gMASK]<sop><|system|>\n${[getInstruction(), ...extra].map(plain).join('\n')}<|user|>\nCommon tags:\n${MENU}\n\nMatching tags, found by searching Danbooru for this scene's words:\n${matches.join(', ') || '(none)'}\n\nUsual looks:\n${plain(looks) || '(none given)'}\n\nStory so far:\n${plain(older) || '(nothing)'}\n\nJust before:\n${plain(recent) || '(nothing)'}\n\nEvery mention of clothes, oldest first:\n${plain((clothes || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\nEvery move from place to place, oldest first:\n${plain((moves || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\n${plain(where || '')}Scene to draw:\n${lead ? `Leading up to it:\n${plain(lead)}\n\n` : ''}The moment to draw:\n${plain(moment)}/nothink<|assistant|>\n<think></think>\nPlace:`;
+    return `[gMASK]<sop><|system|>\n${[getInstruction(), ...extra].map(plain).join('\n')}<|user|>\nCommon tags:\n${MENU}\n\nMatching tags, found by searching Danbooru for this scene's words:\n${matches.join(', ') || '(none)'}\n\nUsual looks:\n${plain(looks) || '(none given)'}\n\nStory so far:\n${plain(older) || '(nothing)'}\n\nJust before:\n${plain(recent) || '(nothing)'}\n\nEvery mention of clothes, oldest first:\n${plain((clothes || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\nEvery move from place to place, oldest first:\n${plain((moves || []).map((line) => `- ${line}`).join('\n')) || '(none)'}\n\n${plain(where || '')}Scene to draw:\n${lead ? `Leading up to it:\n${plain(turns(lead))}\n\n` : ''}The moment to draw:\n${plain(turns(moment))}/nothink<|assistant|>\n<think></think>\nPlace:`;
   };
 
   const readAnswer = (body) => {
@@ -1641,7 +1652,7 @@ Stay close. Give the Shot lines of one kind different distances and different an
 A generator widens or turns the shot to fit in everything it's told about, so finish each Shot line, after face:, with hides: and every clothing or looks tag, and every one of the Details, that this exact shot wouldn't show. Leave the place, the light, the poses and the actions out of hides. Picture the frame and go through them one by one: is it below or outside the edge, on the side turned away, covered by something, or too small to see from there? Anything on a part of the body that is in the frame and facing it is visible, so never list it. Copy those tags word for word, or write hides: none. If something that matters to the moment would be hidden, make one of the Shot lines show it. Frame people for the story, never to show off their bodies.`;
   const viewRules = (view) => {
     const me = meBox.value.trim() || 'the player';
-    const rules = me ? [`A line marked (${me}'s turn) starts ${me}'s part, where "I" is ${me}. In the reply after it, "I" is the other character.`] : [];
+    const rules = me ? [`A line marked (${me}'s turn) starts ${me}'s part, where "I" is ${me}. In the reply after it, "I" is the other character. In Scene to draw, those replies are marked (Reply).`, `Settle whose each action, pose and expression is before you write any line. In ${me}'s turns, whatever "I" do, hold or feel is ${me}'s, and so is whatever a reply says "he", "you" or ${me} does or feels, when that means ${me}. None of it goes in anyone else's Mood, Character or Shot lines, or in Tags. If ${me} blushes, hides or leans back, the others are seen reacting to that in their own way, doing what the replies say they do.`] : [];
     if (view !== 'in') {
       rules.push(`The story is a roleplay and ${me} is the player's own character. ${me} must not appear in the picture: don't count ${me} in the people tags, don't write a Character line for ${me}, and don't write ${me}'s name anywhere except the Now, Earlier, Unseen and State lines. Straight after the Earlier line, add this line: Unseen: ${me} = everything ${me} is wearing, holding and doing, as tags. In ${me}'s turns, I and my mean ${me}, so my tie there is ${me}'s tie. Nothing on the Unseen line belongs to anyone else: leave it out of everyone's State, Outfit, Tags, Shot and Character lines, unless another person clearly has their own. If the Summary can't make sense without ${me}, say the viewer, never a man, a woman, he or she, such as The viewer is unbuckling her seatbelt. Never put ${me} in a Shot line, and never use an over the shoulder shot, because that would show ${me}. If the text says "I", "me" or "you" about ${me}, that person is not drawn. Everyone else is the focus.`);
       const pov = `The picture is what ${me} sees, so others look or react towards the viewer.`;
@@ -2030,6 +2041,77 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const me = meBox.value.trim() || 'Player';
     return editor ? readEditor(editor).slice(-200000).split('\n').map((line) => `${/^\s*~/.test(line) ? `(${me}'s turn) ` : ''}${tidy(line, dropSpeech)}`).join('\n') : '';
   };
+  // The scene is one long line in its box, so each part is looked up in the story again to see whose turn it came from.
+  const sceneTurns = (scene) => {
+    const editor = storyEditor();
+    const me = meBox.value.trim() || 'Player';
+    const lines = (editor ? readEditor(editor) : '').split('\n').map((line) => ({ his: /^\s*~/.test(line), text: tidy(line, speechBox.checked) })).filter((line) => line.text);
+    if (!lines.some((line) => line.his)) return [{ his: false, text: scene, plain: true }];
+    const parts = [];
+    let at = lines.length - 1;
+    // From the end backwards, so a sentence that's been said before counts as its latest use.
+    for (const piece of (scene.match(/[^.!?]+[.!?]*\s*/g) || [scene]).reverse()) {
+      const words = piece.trim();
+      let found = -1;
+      if (/[\p{L}\d]/u.test(words)) for (let i = at; i >= 0 && found < 0; i -= 1) if (lines[i].text.includes(words)) found = i;
+      if (found >= 0) at = found;
+      const line = found >= 0 ? found : parts.length ? parts[0].line : at;
+      if (parts.length && parts[0].line === line) parts[0].text = piece + parts[0].text;
+      else parts.unshift({ line, his: lines[line].his, text: piece });
+    }
+    return parts.map((part) => ({ his: part.his, text: part.text.trim(), label: part.his ? `(${me}'s turn)` : '(Reply)' }));
+  };
+  const markTurns = (text) => sceneTurns(text).map((part) => (part.plain ? part.text : `${part.label} ${part.text}`)).join('\n');
+  // Who did what, by the last I, he, she, you or name before each word.
+  const whoDid = (scene, recent, drawn) => {
+    const me = (meBox.value.trim() || 'Player').toLowerCase();
+    const label = `(${me}'s turn)`;
+    const parts = sceneTurns(scene);
+    if (parts[0].plain) return null;
+    const lines = [...recent.toLowerCase().split('\n').map((line) => ({ his: line.startsWith(label), text: line.replace(label, '') })).filter((line) => !line.his), ...parts];
+    const mine = new Set();
+    const theirs = new Set();
+    const first = me.split(' ')[0];
+    const names = drawn.flatMap((person) => person.name.toLowerCase().split(' '));
+    const kindOfPerson = (person) => ((castMember(person.name) || {}).set || {}).kind || (person.tags.includes('boy') ? 'boy' : 'girl');
+    const myKind = ((castMember(me) || {}).set || {}).kind || 'boy';
+    const alike = drawn.some((person) => kindOfPerson(person) === myKind); // then "he" could be either of them
+    const myWord = myKind === 'girl' ? /^(?:she|she's|she'd)$/ : /^(?:he|he's|he'd)$/;
+    for (const { his, text } of lines) {
+      for (const sentence of text.toLowerCase().replace(/’/g, '\'').split(/[.!?;]+/)) {
+        // "I hand her the menu" is about both of them.
+        const between = his && /\b(?:her|him|them|you|your|us|we)\b/.test(sentence);
+        let owner = his ? [mine] : [theirs];
+        for (const word of sentence.match(/[a-z][a-z'-]*/g) || []) {
+          const bare = word.replace(/'s$/, '');
+          if (/^(?:i|i'm|i've|i'd|i'll)$/.test(word)) owner = his ? [mine] : [theirs];
+          else if (/^(?:we|we're|we'd|they|they're)$/.test(word)) owner = [mine, theirs];
+          else if (/^(?:you|you're)$/.test(word)) owner = his ? [theirs] : [mine];
+          else if (bare === first || (!his && myWord.test(word))) owner = bare !== first && alike ? [mine, theirs] : [mine];
+          else if (names.includes(bare) || /^(?:she|he|she's|he's)$/.test(word)) owner = [theirs];
+          else for (const set of between ? [mine, theirs] : owner) set.add(stem(word));
+        }
+      }
+    }
+    return { mine, theirs };
+  };
+  const SMALL = /^(?:on|in|to|own|the|a|an|at|of|with|up|down|back|over|out|behind|holding|hands?|light|slight|another's)$/;
+  const SHY = /\b(?:blush\w*|embarrass\w*|flustered|shy|bashful|sheepish)\b/;
+  // Something the player did, and nobody else, isn't theirs to do in the picture.
+  const playersDeed = (did, list) => {
+    if (!did) return () => false;
+    const isAction = actionsIn(list);
+    const has = (set, tag) => {
+      if (SHY.test(tag)) return [...set].some((word) => /^(?:blush|embarrass|fluster|shy|bashful|sheepish)/.test(word));
+      const words = tag.split(' ').filter((word) => !SMALL.test(word));
+      return !!words.length && words.every((word) => set.has(stem(word)));
+    };
+    return (tag) => {
+      const name = list.exact(tag) || tag;
+      if (/^(?:sitting|standing|lying|walking|running)$/.test(name) || GAZE.test(name) || KINDS.some((kind) => kind.test(name))) return false;
+      return (isAction(name) || isFace(name) || SHY.test(name) || /^\w+ing\b/.test(name)) && has(did.mine, name) && !has(did.theirs, name);
+    };
+  };
   const notTheirs = (owners, unseen, list) => {
     // Goes by the tag it ends up as, so neckties or a tie count as a necktie.
     const kindFor = (tag) => KINDS.find((kind) => kind.test(tag)) || KINDS.find((kind) => kind.test((list && list.exact(tag)) || ''));
@@ -2291,7 +2373,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const name = outfitName(person.name);
     const list = loadTagList();
     const usual = ((castMember(name) || {}).set || {}).clothes || [];
-    const kept = load(outfitKey(), {})[name] || [];
+    let kept = load(outfitKey(), {})[name] || [];
+    // Before 0.7.32 a guess at the player's clothes was saved as if the story had said it, as a suit and nothing else. Looked at once.
+    if (isMe(name) && usual.length && kept.length && kept.every((tag) => /^(?:business )?suit$/.test(tag)) && !load(`mineChecked:${storyKey()}`, false)) {
+      const told = plainWords(storyNow());
+      kept = kept.filter((tag) => usual.includes(tag) || new RegExp(`\\b${asPattern(plainWords(tag).split(' ').pop().replace(/s$/, ''))}`, 'i').test(told));
+      store(`mineChecked:${storyKey()}`, true);
+    }
     const real = (kept.length && anotherStory(name, kept) ? [] : kept).filter((tag) => usual.includes(tag) || list.exact(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)))
       // Older versions saved the muck as well: "dirty top" beside a white shirt. The story says when somebody's filthy.
       .filter((tag, i, all) => usual.includes(tag) || !/^(?:wet|dirty|muddy|stained|soaked) /.test(tag) || !all.some((own) => own !== tag && kindOf(tag).test(own)));
@@ -2499,6 +2587,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       earlier.moves = movesIn(wholeStory);
       const spots = stillDriving(wholeStory) ? { here: null, left: [] } : whereabouts(wholeStory);
       earlier.where = whereLine(spots);
+      earlier.turns = markTurns;
       const matches = list.search([[splitScene(scene)[1], 3], [splitScene(scene)[0], 1], [earlier.recent, 0.5]], 90);
       say('Asking NovelAI for tags...');
       const view = pickView();
@@ -2603,6 +2692,15 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
           .filter((name) => !drawnPeople.some((person) => same(person.tags, name) || same((sameName(answer.moods, person.name) || { tags: [] }).tags, name)));
         answer.tags = answer.tags.filter((tag) => !hisFaces.includes(list.exact(tag) || tag));
         playerDoes = (tag) => doing(tag) || hisFaces.includes(tag);
+      }
+      if (view !== 'in') {
+        const his = playersDeed(whoDid(scene, earlier.recent, drawnPeople), list);
+        const book = (tag) => drawnPeople.some((person) => fixedLook(person, tag));
+        const goes = (tag) => { if (book(tag) || !his(tag)) return false; keptOff.add(list.exact(tag) || tag); return true; };
+        for (const group of [answer, ...drawnPeople, ...answer.moods.filter((mood) => !isMe(mood.name)), ...answer.shots.filter((shot) => !shot.both)]) group.tags = group.tags.filter((tag) => !goes(tag));
+        for (const shot of answer.shots) shot.face = shot.face.filter((tag) => !goes(tag));
+        const before = playerDoes;
+        playerDoes = (tag) => before(tag) || his(tag);
       }
       const isAction = actionsIn(list);
       answer.summary = nameOwner(answer.summary);
