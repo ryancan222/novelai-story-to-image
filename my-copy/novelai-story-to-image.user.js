@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.28
+// @version      0.7.29
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.28';
+  const VERSION = '0.7.29';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -51,7 +51,7 @@
   const page = document;
   // Violentmonkey can lose a setting around an update, so NovelAI's own storage in this browser holds a
   // second copy, and that copy is read first. The token and the story's text are never copied there.
-  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|ages|book):/;
+  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|outfitFrom|ages|book):/;
   const copyOf = (key) => `story-to-image:${key}`;
   const store = (key, value) => {
     GM_setValue(key, value);
@@ -384,7 +384,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     return {
       place,
       now,
-      unseen: splitTags((before.match(/^[ \t]*Unseen:(?:[^=\n]*=)?(.*)$/im) || [])[1] || '').filter((tag) => !/^(?:none|nothing|unknown)\b/.test(tag)),
+      unseen: splitTags((whole.match(/^[ \t]*Unseen:(?:[^=\n]*=)?(.*)$/im) || [])[1] || '').filter((tag) => !/^(?:none|nothing|unknown)\b/.test(tag)),
       moods,
       places,
       states,
@@ -1224,7 +1224,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const byWeight = (tags) => [...new Set(tags.map((tag) => weights[tag] || 1))].map((own) => weigh(tags.filter((tag) => (weights[tag] || 1) === own), +(own * calm).toFixed(2)));
     const avoid = avoidFor(person);
     const rest = person.tags.filter((tag) => !looks.includes(tag) && !hiddenSomewhere(tag) && !PEOPLE.test(tag) && tag !== 'adult' && !(age && AGED.test(tag)) && !clothes.includes(tag) && (withKind || !draft.tags.includes(tag)));
-    const strong = join([...ageTags, ...clothes.filter((tag) => !quietGarment(tag))]);
+    const strong = join([...ageTags, ...cutFirst(clothes.filter((tag) => !quietGarment(tag)), person)]);
     const push = Math.min(2, Math.max(1, +pushBox.value || 1));
     const notes = notesFor(person);
     const tags = join([withKind && kind, strong && push > 1 ? `${push}::${strong} ::` : strong, ...byWeight(looks.filter((tag) => !soft.includes(tag))), ...rest, weigh([...clothes.filter(quietGarment), ...soft], Math.min(0.5, calm)), person.shadow && '-1::face, eyes, looking at viewer ::', avoid.length && `${AVOID_WEIGHT}::${avoid.join(', ')} ::`]);
@@ -1242,10 +1242,22 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   };
   const storyNow = () => { const editor = storyEditor(); return editor ? readEditor(editor) : ''; };
   const noteOutfitAt = (name, length = storyNow().length) => store(outfitAtKey(), { ...load(outfitAtKey(), {}), [name]: length });
+  // The story's opening and the words just before an outfit was saved. With neither left, he's wiped it and started
+  // something new, so the old clothes don't belong to it. A retry or an edit still leaves one of them.
+  const outfitFromKey = () => `outfitFrom:${storyKey()}`;
+  const signs = (text) => [text.slice(0, 80), text.slice(-80)];
+  const noteOutfitFrom = (name, text = storyNow()) => { if (text.trim()) store(outfitFromKey(), { ...load(outfitFromKey(), {}), [name]: signs(text) }); };
+  const anotherStory = (name, tags) => {
+    const from = load(outfitFromKey(), {})[name];
+    const story = storyNow();
+    if (from) return !!story.trim() && !from.some((sign) => story.includes(sign));
+    return !tags.some((tag) => CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag))); // saved before this was kept, and no clothes in it
+  };
   let draftedLength = 0; // anything after this wasn't in the draft, so it can still change what they wear
   const rememberOutfits = () => {
     if (!draft) return;
     const saved = load(outfitKey(), {});
+    for (const name of Object.keys(saved)) if (anotherStory(name, saved[name])) delete saved[name];
     for (const person of draft.people) {
       const known = castMember(person.name);
       const everyday = (known && known.set && known.set.clothes) || [];
@@ -1255,6 +1267,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       if (clothes.length === everyday.length && clothes.every((tag) => everyday.includes(tag))) delete saved[name];
       else saved[name] = clothes;
       noteOutfitAt(name, draftedLength);
+      noteOutfitFrom(name, storyNow().slice(0, draftedLength));
     }
     store(outfitKey(), saved);
     lastFraming = field(shotBox).replace(/^\|\||\|\|$/g, '').replace(/\|/g, '; or ').replace(/0\.\d::| ::/g, '');
@@ -1449,6 +1462,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       if (typed.length) saved[name] = typed; else delete saved[name];
       store(outfitKey(), saved);
       noteOutfitAt(name);
+      noteOutfitFrom(name);
       const worn = typed.length ? typed : ((known && known.set && known.set.clothes) || []);
       group.tags = [...new Set([...group.tags.filter((tag) => !old.includes(tag)), ...worn])];
       group.worn = worn;
@@ -2030,7 +2044,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const rest = left.filter((word) => !/^(?:a|an|the|with|and|in|of|very|rather)$/.test(word));
       return rest.length ? [...found, `${rest.join(' ')} ${plainWords(tag).split(' ').pop()}`] : found;
     });
-    if (out.some((tag) => KNITTED.test(tag)) && !out.some((tag) => /\b(?:silk|satin|latex|leather|lace|velvet)\b/.test(tag))) out.push('sweater dress');
+    if (out.some((tag) => KNITTED.test(tag)) && !out.some((tag) => /\b(?:silk|satin|latex|leather|lace|velvet|sleeveless|strapless)\b/.test(tag))) out.push('sweater dress'); // which brings sleeves with it
     return [...new Set(out)];
   };
   // "Red dress" alone loses the cut, so the story's own words for that same garment fill it in.
@@ -2065,6 +2079,20 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (has.length !== 1 || (i < 2 && tags.some((tag) => OVER.test(tag)))) return []; // under a coat, the cut isn't seen
     return row.filter((item) => item !== has[0]).map(([, word]) => word);
   });
+  // The first few words count for most, so the cut of the main garment goes straight after it, along with what that
+  // cut leaves on show. Said last, NovelAI reads "red dress, ribbed dress" and draws the usual one.
+  const ON_SHOW = [[/^(?:sleeveless|strapless)\b/, ['bare shoulders', 'bare arms']], [/^off[ -]shoulder\b/, ['bare shoulders']], [/^(?:backless|back cutout)\b/, ['bare back']], [/^crop top$|^cropped\b/, ['midriff']]];
+  const cutFirst = (clothes, person) => {
+    const main = clothes.find((tag) => BODY.test(tag));
+    if (!main || clothes.some((tag) => OVER.test(tag))) return clothes; // under a coat, the cut isn't seen
+    const cut = OPPOSITES.flatMap((row) => clothes.filter((tag) => tag !== main && tag !== 'sweater dress' && row.some(([test]) => test.test(tag))));
+    const shows = isYoung(person) ? [] : ON_SHOW.filter(([test]) => clothes.some((tag) => test.test(tag))).flatMap(([, tags]) => tags)
+      .filter((tag) => !(tag === 'bare arms' && clothes.some((own) => /\bsleeves\b|^elbow gloves$/.test(own))));
+    if (!cut.length && !shows.length) return clothes;
+    const [first, ...others] = [...new Set(cut)];
+    const rest = clothes.filter((tag) => tag !== 'sweater dress' || !shows.includes('bare arms')); // that one brings sleeves with it, so it goes last
+    return [...new Set([main, first, ...shows, ...others, ...rest, ...clothes].filter(Boolean))];
+  };
   // An Outfit line in the lorebook is a whole outfit. Once the story names its main garment and one more
   // piece, the rest comes with it, so the story needn't list every detail.
   const wholeOutfit = (tags, name, onlyNew) => {
@@ -2123,10 +2151,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const name = outfitName(person.name);
     const list = loadTagList();
     const usual = ((castMember(name) || {}).set || {}).clothes || [];
-    const real = (load(outfitKey(), {})[name] || []).filter((tag) => usual.includes(tag) || list.exact(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)))
+    const kept = load(outfitKey(), {})[name] || [];
+    const real = (kept.length && anotherStory(name, kept) ? [] : kept).filter((tag) => usual.includes(tag) || list.exact(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)))
       // Older versions saved the muck as well: "dirty top" beside a white shirt. The story says when somebody's filthy.
       .filter((tag, i, all) => usual.includes(tag) || !/^(?:wet|dirty|muddy|stained|soaked) /.test(tag) || !all.some((own) => own !== tag && kindOf(tag).test(own)));
-    const saved = wholeOutfit(fromStory(real, person.name), person.name, true);
+    const { outfits = [] } = (castMember(name) || {}).set || {};
+    const guessed = (tag) => tag === 'sweater dress' && real.some((own) => /^(?:sleeveless|strapless)\b/.test(own))
+      && ![...usual, ...outfits.flat()].includes(tag) && !/\b(?:sweater|jumper)[ -]dress/i.test(storyNow());
+    const saved = wholeOutfit(fromStory(real.filter((tag) => !guessed(tag)), person.name), person.name, true);
     if (!saved.length) return outfit;
     const story = storyNow();
     const at = load(outfitAtKey(), {})[name];
@@ -2326,7 +2358,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const matches = list.search([[splitScene(scene)[1], 3], [splitScene(scene)[0], 1], [earlier.recent, 0.5]], 90);
       say('Asking NovelAI for tags...');
       const view = pickView();
-      const lastOutfits = load(outfitKey(), {});
+      const lastOutfits = Object.fromEntries(Object.entries(load(outfitKey(), {})).filter(([name, tags]) => !anotherStory(name, tags)));
       const shown = cast.filter((person) => person.on && !isMe(person.name));
       const owners = whoWears(`${storyTurns(speechBox.checked)}\n${wholeText}`, shown);
       const keptOff = new Set();
@@ -2384,6 +2416,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const said = new Set([...answer.tags, ...answer.details, ...people.flatMap((person) => person.tags)].map((tag) => list.exact(tag) || tag));
       const told = `${answer.now} ${answer.summary}`;
       const drawnPeople = view === 'in' ? people : others;
+      let playerDoes = () => false;
       if (view !== 'in') {
         const his = notTheirs(owners, answer.unseen, list);
         const only = drawnPeople.length === 1 ? drawnPeople[0] : null;
@@ -2402,10 +2435,16 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         };
         const mine = playersPose(answer.summary, others, list);
         for (const group of [answer, ...answer.shots.filter((shot) => !shot.both)]) group.tags = group.tags.filter((tag) => !his(tag, only) && !doing(tag) && !mine(list.exact(tag) || tag));
+        // His smirk, too, unless somebody who's drawn has one of their own.
+        const same = (tags, name) => tags.some((tag) => (list.exact(tag) || tag) === name);
+        const hisFaces = answer.unseen.filter(isFace).map((tag) => list.exact(tag) || tag)
+          .filter((name) => !drawnPeople.some((person) => same(person.tags, name) || same((sameName(answer.moods, person.name) || { tags: [] }).tags, name)));
+        answer.tags = answer.tags.filter((tag) => !hisFaces.includes(list.exact(tag) || tag));
+        playerDoes = (tag) => doing(tag) || hisFaces.includes(tag);
       }
       const isAction = actionsIn(list);
       answer.summary = nameOwner(answer.summary);
-      const missed = tagsInside(answer.summary, list).filter((tag) => !isAction(tag) && !EFFECT.test(tag) && !said.has(tag) && !FRAMING.test(tag) && !SOUR.test(tag) && !FACE.test(tag) && !GAZE.test(tag)).slice(0, 8);
+      const missed = tagsInside(answer.summary, list).filter((tag) => !isAction(tag) && !playerDoes(tag) && !EFFECT.test(tag) && !said.has(tag) && !FRAMING.test(tag) && !SOUR.test(tag) && !FACE.test(tag) && !GAZE.test(tag)).slice(0, 8);
       answer.tags.push(...missed);
       if (view !== 'in') {
         const mine = playersPose(answer.summary, others, list);
