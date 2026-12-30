@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.38
+// @version      0.7.39
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.38';
+  const VERSION = '0.7.39';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1225,6 +1225,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const away = facesAway(person) || person.shadow;
     const { looks: usual = [] } = (castMember(person.name) || {}).set || {};
     const notNow = person.shadow ? [] : usual.filter((tag) => (HAIRDO.test(tag) || EYEWEAR.test(tag)) && !person.tags.includes(tag));
+    if (person.tags.includes('hair up') && !person.shadow) notNow.push('hair down', 'ponytail', 'hair over shoulder');
     return [...new Set([...avoid, ...notNow, ...oppositesOf(person.tags)])].filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
   };
   const personText = (someone, withKind) => {
@@ -1420,7 +1421,9 @@ This one must look clearly different from all of them at a glance, so settle tha
   const fromBook = (tag) => draft.people.some((person) => (draft.people.length > 1 || bookClothes(person).includes(tag)) && wearing(person, tag));
   const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag) || (fromBook(tag) && (!FOOT.test(tag) || draft.people.length > 1))) && !CHANGED.test(tag);
   const quietGarment = (tag) => !(draft.people.length === 1 && BODY.test(tag) && placeOf(tag) <= 1) && (garment(tag) || noRoom(tag)) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
-  const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
+  const ofFace = (tag) => (FACIAL.test(tag) || /\bearrings?$/.test(tag)) && draft.people.some((person) => fixedLook(person, tag));
+  const showsFace = (shot) => !!shot && !/\bwide shot\b/.test(shot) && !faceless({ tags: [shot] });
+  const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || !(ofFace(tag) && showsFace(shotOptions()[i])) && ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
   // If no shot has room for something they're wearing, leaving it out lets NovelAI make up its own, such as
   // court shoes for thigh boots. And a shot that names no distance may well show it.
   // Somebody the draft wrote no Outfit line for is in their lorebook clothes, and those count as worn too.
@@ -2261,6 +2264,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const lines = text.split(/(?<=[.!?])\s+/);
     const kept = lines.filter((line) => !VIEWER.test(line));
     if (kept.length) return kept.join(' ');
+    const [whole] = (lines[0] || '').split(/,|\b(?:across from|opposite|facing|talking to|looking at) (?=(?:an?|the|her|his) )/);
+    if (whole.trim().split(' ').length > 5 && !VIEWER.test(whole)) return `${whole.trim()}.`;
     const start = (lines[0] || '').split(/,|\b(?:as|while|and|with)\b/).map((part) => part.trim());
     return start[0] && !VIEWER.test(start[0]) && start[0].split(' ').length > 3 ? `${start[0]}.` : '';
   };
@@ -2629,10 +2634,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return now;
   };
   // What isn't true of them just now, and what is instead.
+  const LOOSE_HAIR = /^(?:(?:very |absurdly )?long|big|flowing|messy) hair$/;
   const looksChange = (person) => {
     const { looks = [] } = (castMember(person.name) || {}).set || {};
     const { hair, eyes } = looksNow(person);
-    const gone = looks.filter((tag) => (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)));
+    const up = !!hair && hair.includes('hair up') && !hair.some((tag) => looks.includes(tag));
+    const gone = looks.filter((tag) => (up && LOOSE_HAIR.test(tag)) || (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)));
     return { gone, add: hair ? hair.filter((tag) => !looks.includes(tag)) : [], hair, eyes, wears: looks.some((tag) => EYEWEAR.test(tag)) };
   };
   const rightNow = (person) => {
@@ -2642,6 +2649,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const applyLooks = (person) => {
     const { gone, add, hair } = looksChange(person);
+    const { looks = [] } = (castMember(person.name) || {}).set || {};
+    if (!hair && looks.some((tag) => HAIRDO.test(tag)) && !person.tags.some((tag) => /^no /.test(tag) && HAIRDO.test(tag))) person = { ...person, tags: person.tags.filter((tag) => !HAIRDO.test(tag) || looks.includes(tag)) };
     if (!gone.length && !add.length) return person;
     return { ...person, tags: [...new Set([...person.tags.filter((tag) => !gone.includes(tag) && !(hair && HAIRDO.test(tag)) && !(gone.some((own) => EYEWEAR.test(own)) && EYEWEAR.test(tag))), ...add, ...gone.map((tag) => `no ${tag}`)])] };
   };
@@ -2968,6 +2977,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const { hair, eyes, gone } = looksChange(person);
         const old = (tag) => gone.includes(tag) || (eyes === 'off' && EYEWEAR.test(tag)) || (hair && HAIRDO.test(tag) && !/\s\S+\s\S+\s/.test(tag));
         for (const group of [answer, ...answer.shots]) group.tags = group.tags.filter((tag) => !old(tag));
+        if (gone.some((tag) => LOOSE_HAIR.test(tag))) answer.summary = answer.summary.replace(/\b(?:very )?long,? ((?:[a-z]+,? )?hair)\b/gi, '$1');
       }
       const main = checkTags([...new Set([...answer.tags, ...answer.details])], list);
       outfitNote = wentBack;
