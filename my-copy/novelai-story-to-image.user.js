@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.34
+// @version      0.7.35
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.34';
+  const VERSION = '0.7.35';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -349,7 +349,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     }).join('');
   };
 
-  const splitTags = (text) => [...new Set(text.split(/[,\n]/).map(cleanTag).filter((tag) => tag && tag.length < 80))];
+  const splitTags = (text) => [...new Set(text.split(/[,\n]/).map(cleanTag).filter((tag) => tag && tag.length < 80 && !/^(?:off|on|at night)$/.test(tag)))];
   const PARTS = ['head', 'chest', 'waist', 'legs', 'feet', 'whole'];
   // "One gloved hand on the rail" still means a pair, unless the story says one is missing.
   const pairs = (answer) => {
@@ -1926,64 +1926,108 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const placeNamed = (word) => PLACES.find(({ words }) => words.includes(word.toLowerCase())) || OUTSIDE;
   const THE_PLACE = `(?:the|a|an|my|his|her|our|their|this|that)\\s+((?:[\\w'’-]+\\s+){0,3}?(${PLACE_WORD}))\\b(?!['’]s\\b|\\s+(?:door|doors|edge|ledge|wall|window|steps|floor|table|light|lights|lamp|gate|gates|key|keys|staff|owner)\\b)`;
   const GOING = '(?:g[eo]t(?:s|ting)?|go(?:es|ing)?|went|come|comes|coming|came|step\\w*|walk\\w*|head(?:s|ed)|run|runs|running|ran|climb\\w*|slip\\w*|duck\\w*|hurr\\w+|stroll\\w*|strid\\w+|strode|emerg\\w+|burst\\w*|rac(?:e|es|ed|ing)|push\\w*|mov(?:e|es|ed|ing)|cross\\w*|follow\\w*|stumbl\\w+|sneak\\w*|crept|creep\\w*|wander\\w*)';
-  const ARRIVES = new RegExp(`\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|up to)\\b)[^.!?;]){0,45}?\\b(?:into|onto|inside|to|in)\\s+${THE_PLACE}|\\b(?:enter(?:s|ed|ing)?|reach(?:es|ed|ing)?|arriv\\w+ (?:at|in))\\s+${THE_PLACE}|\\b${GOING}\\b(?:\\s+\\w+){0,2}?\\s+(outside)\\b(?! (?:the|a|an|my|his|her|our)\\b)`, 'gi');
+  const ARRIVES = new RegExp(`\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|up to)\\b)[^.!?;]){0,45}?\\b(?:into|onto|inside|to|in)\\s+${THE_PLACE}|\\b(?:enter(?:s|ed|ing)?|reach(?:es|ed|ing)?|arriv\\w+ (?:at|in))\\s+${THE_PLACE}|\\b${GOING}\\b(?:\\s+\\w+){0,2}?\\s+(outside)\\b(?! (?:the|a|an|my|his|her|our)\\b)|\\b(?:sit|sits|sat|sitting|stay|stays|stayed|staying|wait|waits|waited|waiting|settl\\w+)\\b[^.!?;,]{0,45}?\\b(?:in|inside)\\s+${THE_PLACE}`, 'gi');
   const LEAVES = new RegExp(`\\b(?:leav(?:e|es|ing)|left|exit(?:s|ed|ing)?|flee|flees|fled)\\s+${THE_PLACE}|\\b${GOING}\\b[^.!?;,]{0,30}?\\bout of\\s+${THE_PLACE}`, 'gi');
   const NOT_REALLY = /\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|may|must|can|cannot|to|if|before|until|once|not|never|without|instead of|let['’]?s|imagin\w+|remember\w*|n['’]t)\b(?:\s+[\w'’]+){0,3}\s*$|['’]ll(?:\s+\w+){0,3}\s*$|n['’]t(?:\s+\w+){0,3}\s*$|\b(?:had|['’]d)(?:\s+\w+){0,2}\s*$|['’]d(?:\s+\w+){0,2}\s*$/i;
   const whereabouts = (text) => {
     let here = null;
+    let since = ''; // what's told from the moment they got there
+    let cut = false; // a new scene began
     const left = [];
     const names = cast.map((person) => person.name.split(' ')[0]).filter((name) => /^[A-Z]\w+$/.test(name));
     const someone = new RegExp(`\\b(?:i|we|she|he|${names.join('|') || 'we'})\\b`, 'i');
     const speechless = text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' ');
     for (const line of speechless.split('\n')) {
-      if (/^\s*(?:\*\s*){3}$|^\s*⁂\s*$|\(New scene\)/.test(line)) { here = null; left.length = 0; continue; }
+      if (/^\s*(?:\*\s*){3}$|^\s*⁂\s*$|\(New scene\)/.test(line)) { here = null; since = ''; cut = true; left.length = 0; continue; }
       for (const said of line.replace(/^\s*\([^)]*turn\)/, ' I ').split(/(?<=[.!?;])\s+/)) {
-        if (NEW_SCENE.test(said)) { here = null; left.length = 0; }
+        if (NEW_SCENE.test(said)) { here = null; since = ''; cut = true; left.length = 0; }
+        since += `${said} `;
         const steps = [[ARRIVES, true], [LEAVES, false]].flatMap(([test, arrives]) => [...said.matchAll(test)].map((found) => ({ arrives, at: found.index, words: found.slice(1).filter(Boolean) })))
           .filter(({ at }) => someone.test(said.slice(0, at)) && !NOT_REALLY.test(said.slice(0, at))).sort((a, b) => a.at - b.at);
         for (const { arrives, words } of steps) {
           const spot = { ...placeNamed(words[words.length - 1]), said: words[0].toLowerCase(), told: said.replace(/\s+/g, ' ').replace(/^[~\s]+/, '').trim().slice(0, 200) };
           const old = here && here.tag !== spot.tag ? here : null;
-          if (!arrives) { left.push(spot); if (here && here.tag === spot.tag) here = null; continue; }
+          if (!arrives) { left.push(spot); if (here && here.tag === spot.tag) here = null; since = `${said} `; continue; }
           if (old && !(spot.kind === 'room' && old.kind === 'building')) left.push(old);
           for (let i = left.length - 1; i >= 0; i -= 1) if (left[i].tag === spot.tag) left.splice(i, 1); // back again
+          if (!here || here.tag !== spot.tag) since = `${said} `;
           here = spot;
         }
       }
     }
-    return { here, left: left.slice(-6) };
+    return { here, left: left.slice(-6), since, cut };
+  };
+  // A long dinner outlasts the page: NovelAI's editor lets go of the line where they walked in. So the place is saved,
+  // and used while the same story hasn't moved them, or started a new scene, since.
+  const placeKey = () => `place:${storyKey()}`;
+  const keepPlace = (spots, driving) => {
+    const story = storyNow();
+    if (spots.here) {
+      const { kind, tag, words, said, told } = spots.here;
+      GM_setValue(placeKey(), { kind, tag, words, said, told, from: signs(story), size: story.length });
+      return spots;
+    }
+    const saved = GM_getValue(placeKey(), null);
+    const moved = driving || spots.left.length || spots.cut;
+    if (!saved || moved || !Array.isArray(saved.from) || goneFrom(saved.from, story, saved.size)
+      || story.includes(saved.from[0])) { // the start is still there, so he took the line out himself
+      if (saved) GM_setValue(placeKey(), null);
+      return spots;
+    }
+    return { ...spots, here: { ...saved } };
+  };
+  const RIDES = /\b(?:car|van|taxi|cab|truck|lorry|vehicle|hatchback|train|bus|coach|tram|plane|aeroplane|airplane|helicopter|boat|ship|ferry|passenger seat|back ?seat|driver['’]?s seat)s?\b/i;
+  // A place the draft made up: nothing told since they got where they are so much as mentions it.
+  const madeUp = (answer, { here, since }) => {
+    const told = `${here ? here.told : ''} ${since}`;
+    const said = `${answer.place.where} ${answer.place.tags.join(' ')}`;
+    const spots = [];
+    if (RIDES.test(said) && !RIDES.test(told)) spots.push({ kind: 'ride', tag: 'car', said: 'a vehicle', words: ['car', 'van', 'taxi', 'cab', 'truck', 'lorry', 'vehicle', 'hatchback', 'bus', 'tram', 'plane', 'aeroplane', 'airplane', 'helicopter', 'boat', 'ferry', 'dashboard', 'windshield', 'windscreen', 'seatbelt', 'steering wheel', 'passenger seat', 'back seat', 'backseat', 'driver\'s seat', 'rear-view mirror', 'train', 'train interior'] });
+    if (here && here.tag !== 'outdoors' && !namesPlace(said, here)) {
+      const named = answer.place.where.match(new RegExp(`\\b(?:in|inside|at)\\s+(?:an?|the)\\s+(?:[\\w-]+\\s+){0,3}?(${PLACE_WORD})\\b`, 'i'));
+      const spot = named && placeNamed(named[1]);
+      if (spot && spot.kind === 'building' && !namesPlace(told, spot)) spots.push({ ...spot, said: named[1] });
+    }
+    return spots;
   };
   const namesPlace = (text, { words }) => new RegExp(`\\b(?:${words.join('|')})s?\\b`, 'i').test(text);
   const ON_IT = /^(?:beach|bridge|drawbridge|rooftop|balcony|pier|stairs|hill|driveway|riverbank|street)$/;
   const inPlace = ({ tag, said, kind }) => (tag === 'outdoors' ? 'outside' : `${ON_IT.test(tag) && tag !== 'street' ? 'on' : 'in'} ${/^[aeiou]/.test(said) ? 'an' : /s$/.test(said) ? 'the' : 'a'} ${said}${kind === 'out' ? ' outdoors' : ''}`);
-  const whereLine = ({ here, left }) => {
-    if (!here || !left.length) return '';
+  const whereLine = ({ here, left, since = '' }, driving = false) => {
+    const rides = driving ? '' : ' They are not in a car or any other vehicle.';
+    if (!here) return driving || RIDES.test(since) ? '' : 'Nobody has got into a car or any other vehicle, so Place can\'t be one.\n\n';
+    if (!left.length) return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nUnless the story since then takes them somewhere else, Place must be there.${RIDES.test(since) ? '' : rides}\n\n`;
     const old = [...new Set(left.map(({ said }) => said))].join(', ');
     return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nThey have left: ${old}. Unless the moment to draw takes them somewhere else, Place must be ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, and nothing from the places they have left may be in any line.\n\n`;
   };
   // The draft sometimes stays behind when the story moves on. Nothing here runs unless it names a place they've left and not the one they're in.
-  const catchUp = (answer, { here, left }, list) => {
-    if (!here) return '';
+  const catchUp = (answer, { here, left: gone }, list, invented = []) => {
+    if (!here && !invented.length) return '';
+    if (!here) here = { kind: '', tag: '', said: '', told: '', words: ['(?!)'] };
+    const left = [...gone, ...invented];
     // Even when the place is right, "the empty pool behind them" can hang on in a shot.
     const behind = (tag) => !left.some((spot) => namesPlace(tag, spot)) || namesPlace(tag, here);
     for (const group of [...answer.shots, ...answer.people]) group.tags = group.tags.filter(behind);
     const said = `${answer.place.where} ${answer.place.tags.join(' ')}`;
     const stuck = left.filter((spot) => namesPlace(said, spot));
-    if (!stuck.length || here.tag !== 'outdoors' && namesPlace(said, here)) return '';
-    const wrong = new Set(answer.place.tags);
+    if (!stuck.length || here.tag && here.tag !== 'outdoors' && namesPlace(said, here)) return '';
+    const wrong = new Set(answer.place.tags.filter((tag) => !/^(?:day|night|evening|sunset|dusk|dawn|morning|rain|snow|fog|dark|dim lighting)$/.test(tag)));
     const inside = here.kind !== 'out';
+    const known = !!here.tag;
     const stays = (tag) => !wrong.has(tag) && !stuck.some((spot) => namesPlace(tag, spot))
-      && !(inside ? /^outdoors$/ : /^indoors$|\binterior\b|\b(?:ceiling|floor|tiles?|tiled|wallpaper|carpet)\b|\bwall$|^(?:open |doorway|window$|from window)/).test(tag);
+      && !(!known ? /(?!)/ : inside ? /^outdoors$/ : /^indoors$|\binterior\b|\b(?:ceiling|floor|tiles?|tiled|wallpaper|carpet)\b|\bwall$|^(?:open |doorway|window$|from window)/).test(tag);
     for (const group of [answer, ...answer.shots, ...answer.people]) group.tags = group.tags.filter(stays);
     answer.details = answer.details.filter(stays);
-    const now = inPlace(here);
-    answer.place = { where: now, tags: [...new Set([list.exact(here.tag) || here.tag, inside ? 'indoors' : 'outdoors'])] };
+    const now = known ? inPlace(here) : '';
+    answer.place = { where: now, tags: !known ? [] : [...new Set([list.exact(here.tag) || here.tag, inside ? 'indoors' : 'outdoors'])] };
     const old = stuck.flatMap(({ words }) => words).join('|');
-    const spot = new RegExp(`\\b(?:in|inside|at|by|beside|near|on|around)\\s+(?:the edge of\\s+)?(?:an?|the)\\s+(?:[\\w-]+\\s+){0,4}?(?:${old})\\b`, 'gi');
+    const spot = new RegExp(`\\b(?:in|inside|at|by|beside|near|on|around)\\s+(?:the edge of\\s+)?(?:an?|the)\\s+(?:[\\w-]+\\s+){0,4}?(?:${old})\\b(?: of (?:an?|the|his|her|my|their) (?:[\\w-]+ ){0,2}?(?:${old})\\b)?`, 'gi');
     answer.summary = answer.summary.replace(spot, now);
     answer.now = answer.now.replace(spot, now);
     answer.summary = answer.summary.split(/(?<=[.!?])\s+/).filter((line) => !stuck.some((place) => namesPlace(line, place))).join(' ');
-    if (!answer.summary.includes(now)) answer.summary = `${answer.summary.trim()} The whole scene is ${now}.`.trim();
+    if (known && !answer.summary.includes(now)) answer.summary = `${answer.summary.trim()} The whole scene is ${now}.`.trim();
+    const wild = invented.includes(stuck[stuck.length - 1]);
+    if (wild) return `\nThe draft made up ${stuck[stuck.length - 1].said}, so it came out.${known ? ` They're ${now}, because the story says: ${here.told.slice(0, 160)}` : ''}`;
     return `\nThe draft was still at ${stuck[stuck.length - 1].said}, so it was moved on, because the story says: ${here.told.slice(0, 160)}`;
   };
   // Something stubbed out, holstered or put away stays that way until the story picks it up again.
@@ -2583,10 +2627,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const earlier = earlierText(speechBox.checked);
       const wholeText = `${earlier.older}\n${earlier.recent}\n${scene}`;
       earlier.clothes = clothesMentions(`${earlier.older}\n${earlier.recent}\n${scene}`);
-      const wholeStory = storyTurns(false) || wholeText;
+      const wholeStory = storyTurns(true) || wholeText; // what people say they'll do isn't a move
       earlier.moves = movesIn(wholeStory);
-      const spots = stillDriving(wholeStory) ? { here: null, left: [] } : whereabouts(wholeStory);
-      earlier.where = whereLine(spots);
+      const driving = !!stillDriving(wholeStory);
+      const spots = keepPlace(driving ? { here: null, left: [], since: '' } : whereabouts(wholeStory), driving);
+      earlier.where = whereLine(spots, driving);
       earlier.turns = markTurns;
       const matches = list.search([[splitScene(scene)[1], 3], [splitScene(scene)[0], 1], [earlier.recent, 0.5]], 90);
       say('Asking NovelAI for tags...');
@@ -2607,8 +2652,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const elsewhere = answer.place.tags.join(' ').toLowerCase().split(/[^a-z]+/).some((word) => word.length > 3 && !/^(?:indoors|outdoors|inside|outside|interior|window|room|building|night|evening|rain|street|road|city|lights?|dark|sitting|seat|place)$/.test(word) && ride.includes(word));
       const forgot = !elsewhere && !/\b(?:car|van|taxi|cab|truck|lorry|vehicle|train|bus|plane|boat|hatchback)\b/i.test(named) && !!ride;
       if (forgot) answer.place = { where: 'inside a car', tags: ['car interior', 'car seat'] };
-      const inCar = forgot || /\b(?:in|inside) (?:[\w-]+ ){0,4}(?:car|van|taxi|cab|truck|lorry|hatchback)\b(?! park)/i.test(answer.place.where) || /\b(?:car|van|taxi|cab|truck|lorry|vehicle|hatchback)\b/i.test(answer.place.tags.join(' ')) && /\binterior\b|\bseat/.test(answer.place.tags.join(' '));
-      const movedOnNote = inCar ? '' : catchUp(answer, spots, list);
+      const invented = driving ? [] : madeUp(answer, spots);
+      const inCar = invented.some((spot) => spot.kind === 'ride') ? false : forgot || /\b(?:in|inside) (?:[\w-]+ ){0,4}(?:car|van|taxi|cab|truck|lorry|hatchback)\b(?! park)/i.test(answer.place.where) || /\b(?:car|van|taxi|cab|truck|lorry|vehicle|hatchback)\b/i.test(answer.place.tags.join(' ')) && /\binterior\b|\bseat/.test(answer.place.tags.join(' '));
+      const movedOnNote = inCar ? '' : catchUp(answer, spots, list, invented);
       const finished = finishedWith(wholeStory);
       for (const group of [answer, ...answer.people, ...answer.shots]) group.tags = group.tags.filter((tag) => !finished(list.exact(tag) || tag) && !(finished('smoking') && /\bcigarettes?\b|^smoke\b/.test(tag)));
       answer.unseen = answer.unseen.filter((tag) => !finished(list.exact(tag) || tag));
