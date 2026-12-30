@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.29
+// @version      0.7.30
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.29';
+  const VERSION = '0.7.30';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1199,13 +1199,13 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   // A sentence of fixed looks that tags can't say, word for word.
   const notesFor = (person) => {
     const { notes = '' } = (castMember(person.name) || {}).set || {};
-    if (!notes || facesAway(person) && FACIAL.test(notes)) return '';
-    return isYoung(person) && (SEXUAL.test(notes) || REVEALING.test(notes)) ? '' : notes;
+    // With the face turned away, only the sentences about it go. The rest, such as their build, still shows.
+    const seen = facesAway(person) ? notes.split(/(?<=[.!?])\s+/).filter((line) => !FACIAL.test(line)).join(' ') : notes;
+    return isYoung(person) && (SEXUAL.test(seen) || REVEALING.test(seen)) ? '' : seen;
   };
   const avoidFor = (person) => {
     const { avoid = [] } = (castMember(person.name) || {}).set || {};
-    if (person.shadow) return [];
-    const away = facesAway(person);
+    const away = facesAway(person) || person.shadow;
     return [...new Set([...avoid, ...oppositesOf(person.tags)])].filter((tag) => !person.tags.includes(tag) && !(away && FACIAL.test(tag)));
   };
   const personText = (someone, withKind) => {
