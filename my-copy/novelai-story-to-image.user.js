@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.30
+// @version      0.7.31
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.30';
+  const VERSION = '0.7.31';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -51,7 +51,7 @@
   const page = document;
   // Violentmonkey can lose a setting around an update, so NovelAI's own storage in this browser holds a
   // second copy, and that copy is read first. The token and the story's text are never copied there.
-  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|outfitFrom|ages|book):/;
+  const COPIED = /^(?:style|artists?|me|meMode|read|mix|auto|generate|ban|instruction|framing|shuffle|keepOut|push|looksPush|shotPush|dropSpeech|folds|loop|payAlways|openerAt|filled|lastFilled|filledBoxes|kept|latest)$|^(?:outfits|outfitAt|ages|book):/;
   const copyOf = (key) => `story-to-image:${key}`;
   const store = (key, value) => {
     GM_setValue(key, value);
@@ -1244,6 +1244,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const noteOutfitAt = (name, length = storyNow().length) => store(outfitAtKey(), { ...load(outfitAtKey(), {}), [name]: length });
   // The story's opening and the words just before an outfit was saved. With neither left, he's wiped it and started
   // something new, so the old clothes don't belong to it. A retry or an edit still leaves one of them.
+  // Snippets of story, so in Violentmonkey's storage only. 0.7.29 left a copy in the page's.
+  try { Object.keys(localStorage).filter((key) => key.startsWith(copyOf('outfitFrom:'))).forEach((key) => localStorage.removeItem(key)); } catch { /* switched off */ }
   const outfitFromKey = () => `outfitFrom:${storyKey()}`;
   const signs = (text) => [text.slice(0, 80), text.slice(-80)];
   const noteOutfitFrom = (name, text = storyNow()) => { if (text.trim()) store(outfitFromKey(), { ...load(outfitFromKey(), {}), [name]: signs(text) }); };
@@ -1271,6 +1273,48 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     }
     store(outfitKey(), saved);
     lastFraming = field(shotBox).replace(/^\|\||\|\|$/g, '').replace(/\|/g, '; or ').replace(/0\.\d::| ::/g, '');
+    rememberPicture();
+  };
+  // ---- Not the same picture twice ----
+  // What the last few pictures showed, kept per story in Violentmonkey's storage only, so the next can show something else.
+  const shownKey = () => `shown:${storyKey()}`;
+  const shownBefore = () => { const list = GM_getValue(shownKey(), []); const story = storyNow(); return (Array.isArray(list) ? list : []).filter((item) => !item.from || !story.trim() || item.from.some((sign) => story.includes(sign))); };
+  const STANCE = /^(?:sitting|standing|lying|kneeling|squatting|crouching|leaning|walking|running|driving|swimming|sleeping)\b/; // where someone is, more than what they do
+  const deedsOf = (person) => {
+    const { looks = [] } = (castMember(person.name) || {}).set || {};
+    const worn = wornBy(person);
+    return person.tags.filter((tag) => !looks.includes(tag) && !worn.includes(tag) && !PEOPLE.test(tag) && !/^(?:adult|tall (?:fe)?male)$|\b(?:hair|eyes|skin|breasts)$/.test(tag) && !AGED.test(tag));
+  };
+  const rememberPicture = () => {
+    if (!draft) return;
+    const now = { at: draftedLength, from: signs(storyNow().slice(0, draftedLength)), summary: summaryBox.value.trim().slice(0, 400), did: [...new Set([...draft.people.filter((person) => !person.shadow).flatMap(deedsOf), ...draft.tags])].slice(0, 40), framed: lastFraming.slice(0, 400), faces: [...new Set(draft.shots.flatMap((shot) => shot.face))].slice(0, 6) };
+    const before = shownBefore();
+    if (before.length && before[0].summary === now.summary && before[0].did.join() === now.did.join()) return; // the same draft sent again
+    GM_setValue(shownKey(), [now, ...before].slice(0, 4));
+  };
+  const newMoment = () => {
+    const shown = shownBefore();
+    if (!shown.length) return [];
+    return [`Pictures already made from this story, newest first:\n${shown.map((item, i) => `${i + 1}. ${item.summary || item.did.slice(0, 12).join(', ')}${item.framed && i < 2 ? ` Framed: ${item.framed}.` : ''}`).join('\n')}
+This one must look clearly different from all of them at a glance, so settle that before the Now line. First look for a movement, a gesture, a look or something being handled in The moment to draw that they haven't shown. If there isn't one, take it from Leading up to it. If that is only talk and thought too, take the latest one from Just before that they haven't shown, or give the person a small natural movement that suits what they are saying and where they are, such as turning round, getting up, reaching for something, or looking at what they are talking about. Only pick a moment from the same place as now, in the clothes they are wearing now. Never bring back something the story has since put down, put away or finished with. Then make Now, Mood, Tags, Summary, Shot and Character lines all describe that one moment. Place, Earlier, State and Outfit stay true to the end of the scene. Don't repeat the body position, the place of the hands, the expression or the framing of the pictures above unless the newest sentences say it again in so many words. The strongest picture may be led by something other than a face, such as what is in their hands, what they are looking at, or how the place looks around them, with the person still in it.`];
+  };
+  // The draft tends to hang on to a pose. One that was in both of the last two pictures goes, unless this passage says it.
+  const stalePoses = (answer, scene, list) => {
+    const [last, previous] = shownBefore();
+    if (!previous) return;
+    const name = (tag) => list.exact(tag) || tag;
+    const isAction = actionsIn(list);
+    const shownIn = (item, tag) => [...item.did, ...item.faces].some((other) => name(other) === tag);
+    const story = storyNow();
+    const news = story.length >= last.at ? story.slice(last.at) : scene; // only what's been written since the last picture
+    const words = new Set((news.toLowerCase().match(/[a-z]+/g) || []).map(stem));
+    const said = (tag) => tag.split(' ').every((word) => /^(?:on|in|to|own|the|at|of|with|up|down)$/.test(word) || words.has(stem(word)));
+    const old = (tag) => shownIn(last, name(tag)) && shownIn(previous, name(tag)) && !said(name(tag));
+    const groups = [answer, ...answer.people, ...answer.shots, ...answer.moods, ...answer.shots.map((shot) => ({ get tags() { return shot.face; }, set tags(tags) { shot.face = tags; } }))];
+    const freshFace = groups.some((group) => group.tags.some((tag) => isFace(tag) && !old(tag)));
+    const looks = cast.flatMap((person) => (person.set || {}).looks || []);
+    const goes = (tag) => !looks.includes(tag) && !STANCE.test(name(tag)) && old(tag) && (isFace(tag) ? freshFace : isAction(name(tag)) || /^(?:holding|head|hands?|arms?|smoking|crossed) ?/.test(name(tag)));
+    for (const group of groups) group.tags = group.tags.filter((tag) => !goes(tag));
   };
   // Negative emphasis does the job of Undesired Content from inside the prompt.
   const keepOut = () => {
@@ -2364,7 +2408,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const keptOff = new Set();
       // A tie of his that slipped into the last picture shouldn't be handed on.
       for (const person of shown) if (lastOutfits[person.name]) lastOutfits[person.name] = lastOutfits[person.name].filter((tag) => !notTheirs(owners, [], list)(tag, person));
-      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), viewRules(view), matches);
+      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...newMoment()], matches);
       if (run === draftRun) say('Checking the tags...');
       if (run !== draftRun) return;
       // The story's own comings and goings back the answer up, in case it forgot the car.
@@ -2450,6 +2494,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const mine = playersPose(answer.summary, others, list);
         answer.tags = answer.tags.filter((tag) => !mine(list.exact(tag) || tag));
       }
+      stalePoses(answer, scene, list);
       giveOwners(answer, drawnPeople, list, told);
       giveFaces(answer, drawnPeople, list);
       for (const set of [...answer.outfits]) set.tags = namelessTags(set.tags, people, list);
@@ -2896,7 +2941,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         lorebook: lorebookNow(editor),
         peopleRead: cast,
         settings: settingsNow(),
-        savedOutfits: load(outfitKey(), {}), savedOutfitsAt: load(outfitAtKey(), {}), ages: load(ageKey(), {}),
+        savedOutfits: load(outfitKey(), {}), savedOutfitsAt: load(outfitAtKey(), {}), ages: load(ageKey(), {}), shownBefore: shownBefore(),
         model: lastAsk, draft,
         promptNow: draft ? { ...boxes(), text: promptText(), check: lorebookCheck() } : null,
         lastSent,
