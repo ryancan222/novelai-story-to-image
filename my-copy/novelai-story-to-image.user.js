@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.46
+// @version      0.7.47
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.46';
+  const VERSION = '0.7.47';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1428,7 +1428,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const tail = byHand ? tails(text, 20) : tails(text);
     if (!tail.length) return;
     const past = GM_getValue(pastKey(), []).filter((item) => item.tail.join() !== tail.join());
-    GM_setValue(pastKey(), [{ tail, before, signs: signs(text), wasFrom: undoFrom, clothes: load(outfitKey(), {}), from: load(outfitFromKey(), {}), at: load(outfitAtKey(), {}) }, ...past].slice(0, 8));
+    GM_setValue(pastKey(), [{ tail, before, byHand: !!byHand, signs: signs(text), wasFrom: undoFrom, clothes: load(outfitKey(), {}), from: load(outfitFromKey(), {}), at: load(outfitAtKey(), {}) }, ...past].slice(0, 8));
   };
   let wentBack = '';
   let undoFrom = {}; // the scraps that went with the clothes from before the latest picture
@@ -2683,7 +2683,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const NOT_YET = /\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|must|(?:have|has|had|ought|going|about|time|like|love|rather|waiting|longing) to|['’]d (?:like|love|rather)|['’]ll|before|until|if|once|when|not|never|without|instead of|n['’]t)\b/i;
   const happens = (sentence, test) => {
     const at = sentence.search(test);
-    return at >= 0 && !NOT_YET.test(sentence.slice(Math.max(0, at - 40), at));
+    // "I couldn't sleep, so I put it on" is done. Only what's said in the same breath counts against it.
+    return at >= 0 && !NOT_YET.test(sentence.slice(Math.max(0, at - 40), at).split(/,\s*(?:so|but|then|and then)\b/).pop());
   };
   const PUT_ON = /\b(?:(?:put|pull|slip|shrug|throw|tug)\w* (?:[\w'’]+ ){0,4}?(?:on|into)|wears?|wearing|wore|dressed in)\b/i;
   // "Pulls a jumper on" names it before the on. "Pulls on a jumper" and "slips into a gown" name it after.
@@ -2728,11 +2729,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         if (happens(sentence, PUT_ON) && !/\bback on\b/i.test(sentence) && !someoneElse(sentence, name, kind)) {
           const on = putOn(sentence).replace(/\bover (?:my|her|his|the) .*$/, '');
           const instead = on.match(new RegExp(`\\b(?:${ONE_PIECE})\\b(?!['’]|[ -](?:jacket|coat|top|bottoms|trousers|pants|shirt|skirt|hat|cap|tie|bag|case))`));
-          if (instead) { found.all = true; found.instead = instead[0]; found.why = sentence.trim(); }
+          if (instead) { found.all = true; found.instead = instead[0]; found.swapped = true; found.why = sentence.trim(); }
           const garments = (words) => words.match(/[a-z-]+/g)?.filter((word) => KINDS.some((kind) => kind.test(word))) || [];
           const itself = garments(on);
           const before = garments(sentence.toLowerCase().slice(0, sentence.search(PUT_ON)));
           const put = itself.length || !/\b(?:put|pull|slip|shrug|throw|threw|tug)\w* (?:it|them) on\b/i.test(sentence) ? itself : (before.length ? before : earlier).slice(-1);
+          if (put.some((word) => BODY.test(word) && !OVER.test(word) && !new RegExp(`^(?:${ONE_PIECE})$`).test(word))) found.instead = ''; // dressed again
           for (const word of put) { found.nouns.add(word); for (const kind of KINDS) if (kind.test(word)) found.kinds.add(kind); }
         }
       }
@@ -2770,11 +2772,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (!saved.length) return outfit;
     const at = load(outfitAtKey(), {})[name];
     const from = load(outfitFromKey(), {})[name];
-    const changes = changesIn(since(from, story, !from && at <= story.length ? story.slice(at) : story.slice(-RECENT_CHARS)), name);
+    let changes = changesIn(since(from, story, !from && at <= story.length ? story.slice(at) : story.slice(-RECENT_CHARS)), name);
+    // A change the last picture missed is still a change, unless he has set the clothes by hand since.
+    if (!changes.all && !(GM_getValue(pastKey(), [])[0] || {}).byHand) {
+      const late = changesIn(story.slice(-RECENT_CHARS), name);
+      if (late.instead && !changes.kinds.size && !saved.some((tag) => new RegExp(`\\b(?:${ONE_PIECE})$`).test(tag))) changes = late;
+    }
     if (changes.all) { outfitNote += `\n${name}'s saved outfit came off, because the story says: ${changes.why.slice(0, 160)}`;
       const worn = changes.instead && !(outfit && outfit.tags.some((tag) => new RegExp(`\\b(?:${ONE_PIECE})$`).test(tag)));
       const day = load(dayKey(), {})[name];
       if (!changes.instead && day && saved.some((tag) => FOR_A_WHILE.test(tag)) && !(outfit && outfit.from !== 'everyday' && !outfit.tags.some((tag) => FOR_A_WHILE.test(tag)))) return { name: person.name, from: 'kept', tags: day };
+      // Into the pajamas and out of them again since the last picture: back in what they had on.
+      if (!changes.instead && changes.swapped && !(outfit && outfit.from === 'story') && !saved.some((tag) => FOR_A_WHILE.test(tag))) return { name: person.name, from: 'kept', tags: saved };
       return worn ? { name: person.name, from: 'story', tags: [loadTagList().exact(changes.instead) || changes.instead] } : outfit;
     }
     const drafted = !outfit ? [] : outfit.from === 'everyday' && everyday.length ? [...everyday] : [...outfit.tags];
@@ -2902,7 +2911,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
           if (off >= 0 && off >= on && !NOT_YET.test(said.slice(Math.max(0, off - 40), off))) { now.eyes = 'off'; now.eyesBack = left; }
           else if (on >= 0 && !NOT_YET.test(said.slice(Math.max(0, on - 40), on))) { now.eyes = 'on'; now.eyesBack = left; if (now.bed) now.bed = 'reading'; }
           const [down, up] = [said.search(TO_BED), said.search(OUT_OF_BED)];
-          const does = (at) => at >= 0 && !NOT_YET.test(said.slice(Math.max(0, at - 40), at));
+          const does = (at) => at >= 0 && !NOT_YET.test(said.slice(Math.max(0, at - 40), at).split(/,\s*(?:so|but|then|and then)\b/).pop());
           if (does(down) && down > up) { now.bed = 'asleep'; now.bedBack = left; } else if (does(up)) { now.bed = 'up'; now.bedBack = left; }
         } else about = hair && about;
       }
