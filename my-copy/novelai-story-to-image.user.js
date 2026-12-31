@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.41
+// @version      0.7.42
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.41';
+  const VERSION = '0.7.42';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -429,7 +429,9 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const nowAt = reply.search(/^[ \t]*Now:/im);
     const whole = reply.slice(Math.max(0, nowAt)).replace(/^\s*Now:/i, '');
     const spot = nowAt > 0 ? reply.slice(0, nowAt).replace(/^\s*Place:/i, '').split('=').map((part) => part.trim()) : [];
-    const place = spot.length > 2 ? { where: tidy(spot[1], false).replace(/[.\s]+$/, ''), tags: splitTags(spot[2]).slice(0, 4) } : { where: '', tags: [] };
+    const place = spot.length > 2 ? { where: tidy(spot[1], false).replace(/[.\s]+$/, ''), tags: splitTags(spot[2]).slice(0, 4) }
+      : spot.length === 2 ? { where: tidy(spot[0], false).replace(/[.\s]+$/, ''), tags: splitTags(spot[1]).slice(0, 4) } // it left out the first part
+      : { where: '', tags: [] };
     const tagsAt = whole.search(/^[ \t]*Tags:/im);
     const before = whole.slice(0, Math.max(0, tagsAt));
     const outfits = [...onePerLine(before).matchAll(/^[ \t]*Outfit:\s*([^=\n]+?)\s*=\s*(story|occasion|everyday)\b[^:\n]*:(.*)$/gim)]
@@ -1362,6 +1364,13 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   try { Object.keys(localStorage).filter((key) => key.startsWith(copyOf('outfitFrom:'))).forEach((key) => localStorage.removeItem(key)); } catch { /* switched off */ }
   const outfitFromKey = () => `outfitFrom:${storyKey()}`;
   const signs = (text) => [text.slice(0, 80), ...[9000, 7000, 5000, 4000, ...Array.from({ length: 30 }, (_, i) => 3000 - i * 100), 80].filter((back) => text.length > back + 80).map((back) => text.slice(-back, 80 - back || undefined)), ...(text.length <= 160 ? [text.slice(-80)] : [])];
+  const backs = (size) => [9000, 7000, 5000, 4000, ...Array.from({ length: 30 }, (_, i) => 3000 - i * 100), 80].filter((back) => size > back + 80);
+  // How much of the end he undid since those scraps were taken: nothing, or roughly how far back the latest one left is.
+  const undoneSince = (from, tail, story, size) => {
+    if ((tail || []).some((sign) => story.includes(sign)) || !isIn(from, story)) return 0;
+    const at = from.reduce((last, sign, i) => (sign.trim() && story.includes(sign) ? i : last), -1);
+    return at < 1 ? size : backs(size)[at - 1] || 0;
+  };
   const WHOLE = 8000; // NovelAI shows all of a story shorter than this
   const goneFrom = (from, story, size) => !!story.trim() && !from.some((sign) => story.includes(sign)) && (size < WHOLE || story.length < size / 2);
   // What's been written since then, going by the latest scrap that's still there. A length alone is no guide once the opening has slid away.
@@ -1387,24 +1396,23 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const tail = byHand ? tails(text, 20) : tails(text);
     if (!tail.length) return;
     const past = GM_getValue(pastKey(), []).filter((item) => item.tail.join() !== tail.join());
-    GM_setValue(pastKey(), [{ tail, before, clothes: load(outfitKey(), {}), from: load(outfitFromKey(), {}), at: load(outfitAtKey(), {}) }, ...past].slice(0, 8));
+    GM_setValue(pastKey(), [{ tail, before, signs: signs(text), wasFrom: undoFrom, clothes: load(outfitKey(), {}), from: load(outfitFromKey(), {}), at: load(outfitAtKey(), {}) }, ...past].slice(0, 8));
   };
   let wentBack = '';
+  let undoFrom = {}; // the scraps that went with the clothes from before the latest picture
   const goBack = () => {
     wentBack = '';
     const past = GM_getValue(pastKey(), []);
     const story = storyNow();
     if (!past.length || !story.trim()) return;
-    const there = (item) => item.tail.some((sign) => story.includes(sign));
-    const now = past.findIndex(there);
+    // Undone: what came before it is still on the page and it isn't. With neither there, the page has only moved on.
+    const undone = (item) => !item.tail.some((sign) => story.includes(sign)) && isIn(item.signs || Object.values(item.from).flat(), story);
+    const now = past.findIndex((item) => !undone(item));
     if (now === 0) return;
-    const [newest] = past;
-    // Gone because the page moved on, or because it's another story? Only text from before it says he went back.
-    const from = Object.values(newest.from)[0] || [];
-    if (now < 0 && !from.some((sign) => sign.trim() && story.includes(sign))) return;
     const back = now > 0 ? past[now] : past[past.length - 1];
     store(outfitKey(), now > 0 ? back.clothes : back.before);
-    GM_setValue(outfitFromKey(), back.from);
+    // Whatever the page still tells after that point is read again, so clothes put on before it aren't lost.
+    GM_setValue(outfitFromKey(), now > 0 ? back.from : Object.fromEntries(Object.keys(back.at).map((name) => [name, isIn((back.wasFrom || {})[name], story) ? back.wasFrom[name] : [story.slice(0, 80)]])));
     store(outfitAtKey(), back.at);
     GM_setValue(pastKey(), now > 0 ? past.slice(now) : []);
     wentBack = '\nYou went back in the story, so their clothes went back too.';
@@ -1414,6 +1422,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     if (!draft) return;
     const saved = load(outfitKey(), {});
     const before = { ...saved };
+    undoFrom = GM_getValue(outfitFromKey(), {});
     for (const name of Object.keys(saved)) if (anotherStory(name, saved[name])) delete saved[name];
     for (const person of draft.people) {
       const known = castMember(person.name);
@@ -1663,6 +1672,7 @@ This one must look clearly different from all of them at a glance, so settle tha
       const typed = splitTags(wearBox.value).map((tag) => loadTagList().exact(tag) || tag);
       const saved = load(outfitKey(), {});
       const before = { ...saved };
+      undoFrom = GM_getValue(outfitFromKey(), {});
       if (typed.length) saved[name] = typed; else delete saved[name];
       store(outfitKey(), saved);
       noteOutfitAt(name);
@@ -2066,11 +2076,20 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const PLACE_WORD = PLACES.flatMap(({ words }) => words).sort((a, b) => b.length - a.length).join('|');
   const placeNamed = (word) => PLACES.find(({ words }) => words.includes(word.toLowerCase())) || OUTSIDE;
   const THE_PLACE = `(?:the|a|an|my|his|her|our|their|this|that)\\s+((?:[\\w'’-]+\\s+){0,3}?(${PLACE_WORD}))\\b(?!['’]s\\b|\\s+(?:door|doors|edge|ledge|wall|window|steps|floor|table|light|lights|lamp|gate|gates|key|keys|staff|owner)\\b)`;
-  const GOING = '(?:g[eo]t(?:s|ting)?|go(?:es|ing)?|went|come|comes|coming|came|step\\w*|walk\\w*|head(?:s|ed)|run|runs|running|ran|climb\\w*|slip\\w*|duck\\w*|hurr\\w+|stroll\\w*|strid\\w+|strode|emerg\\w+|burst\\w*|rac(?:e|es|ed|ing)|push\\w*|mov(?:e|es|ed|ing)|cross\\w*|follow\\w*|stumbl\\w+|sneak\\w*|crept|creep\\w*|wander\\w*)';
-  const ARRIVES = new RegExp(`\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|up to)\\b)[^.!?;]){0,45}?\\b(?:into|onto|inside|to|in)\\s+${THE_PLACE}|\\b(?:enter(?:s|ed|ing)?|reach(?:es|ed|ing)?|arriv\\w+ (?:at|in))\\s+${THE_PLACE}|\\b${GOING}\\b(?:\\s+\\w+){0,2}?\\s+(outside)\\b(?! (?:the|a|an|my|his|her|our)\\b)|\\b(?:sit|sits|sat|sitting|stay|stays|stayed|staying|wait|waits|waited|waiting|settl\\w+)\\b[^.!?;,]{0,45}?\\b(?:in|inside)\\s+${THE_PLACE}`, 'gi');
+  const GOING = '(?:g[eo]t(?:s|ting)?|go(?:es|ing)?|went|come|comes|coming|came|step\\w*|walk\\w*|head(?:s|ed)|run|runs|running|ran|climb\\w*|slip\\w*|duck\\w*|hurr\\w+|stroll\\w*|strid\\w+|strode|emerg\\w+|burst\\w*|rac(?:e|es|ed|ing)|push\\w*|mov(?:e|es|ed|ing)|cross\\w*|follow\\w*|stumbl\\w+|sneak\\w*|crept|creep\\w*|wander\\w*|lead|leads|led|leading|(?:mak\\w+|made) (?:my|our|his|her|their|the) way)';
+  // Walking down a street puts them on it. Walking down some stairs, or through a shop, doesn't say they're still there.
+  const THE_WAY = `(?:the|a|an|my|his|her|our|their|this|that)\\s+((?:[\\w'’-]+\\s+){0,3}?(${PLACES.filter(({ kind }) => kind === 'out').flatMap(({ words }) => words).sort((a, b) => b.length - a.length).join('|')}))\\b(?!['’]s\\b)`;
+  // Out of a building, or off a lift, without saying what's outside.
+  const GETS_CLEAR = new RegExp(`\\b${GOING}\\b[^.!?;]{0,30}?\\b(?:out of|out through|out by) (?:the|this|that|my|his|her|our|their) (?:\\w+ )?(?:building|place|premises|(?:front|back|side) door|door|entrance)\\b|\\b${GOING}\\b[^.!?;]{0,30}?\\bout (?:the|a) (?:\\w+ )?(?:door|exit)\\b|\\b(?:leav(?:e|es|ing)|left|exit(?:s|ed|ing)?) (?:the|this|that) building\\b`, 'gi');
+  const PASSES = /^(?:elevator|stairs)$/; // nobody stays in one of these
+  const STEPS_OFF = /\b(?:step\w*|g[eo]t(?:s|ting)?|walk\w*|com(?:e|es|ing)|came) (?:\w+ )?(?:out|off)\b|\b(?:open|slid|slide|part)\w* the doors?\b|\bdoors? (?:\w+ )?(?:open|slid|slide|part)\w*\b/i;
+  const APART = /\b(?:comms?|earpiece|headset|walkie[- ]talkie|radio|in (?:my|her|his) ear|over the (?:line|phone)|down the phone)\b/i;
+  const ARRIVES = new RegExp(`\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|up to)\\b)[^.!?;]){0,45}?\\b(?:into|onto|inside|to|in)\\s+${THE_PLACE}|\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|to)\\b)[^.!?;]){0,30}?\\b(?:along|down|up|across|over|through)\\s+${THE_WAY}|\\b(?:enter(?:s|ed|ing)?|reach(?:es|ed|ing)?|arriv\\w+ (?:at|in))\\s+${THE_PLACE}|\\b${GOING}\\b(?:\\s+\\w+){0,2}?\\s+(outside)\\b(?! (?:the|a|an|my|his|her|our)\\b)|\\b(?:sit|sits|sat|sitting|stay|stays|stayed|staying|wait|waits|waited|waiting|settl\\w+)\\b[^.!?;,]{0,45}?\\b(?:in|inside)\\s+${THE_PLACE}`, 'gi');
   const LEAVES = new RegExp(`\\b(?:leav(?:e|es|ing)|left|exit(?:s|ed|ing)?|flee|flees|fled)\\s+${THE_PLACE}|\\b${GOING}\\b[^.!?;,]{0,30}?\\bout of\\s+${THE_PLACE}`, 'gi');
-  const NOT_REALLY = /\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|may|must|can|cannot|to|if|before|until|once|not|never|without|instead of|let['’]?s|imagin\w+|remember\w*|n['’]t)\b(?:\s+[\w'’]+){0,3}\s*$|['’]ll(?:\s+\w+){0,3}\s*$|n['’]t(?:\s+\w+){0,3}\s*$|\b(?:had|['’]d)(?:\s+\w+){0,2}\s*$|['’]d(?:\s+\w+){0,2}\s*$/i;
-  const whereabouts = (text) => {
+  const NOT_REALLY = /\bminute(?:['’]?s)?['’]?\s*$|\b(?:a|an|the)\s+(?:(?:short|long|quick|brief)\s+)?$|\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|may|must|can|cannot|to|if|before|until|once|not|never|without|instead of|let['’]?s|imagin\w+|remember\w*|n['’]t)\b(?:\s+[\w'’]+){0,3}\s*$|['’]ll(?:\s+\w+){0,3}\s*$|n['’]t(?:\s+\w+){0,3}\s*$|\b(?:had|['’]d)(?:\s+\w+){0,2}\s*$|['’]d(?:\s+\w+){0,2}\s*$/i;
+  const whereabouts = (text, hersOnly = false) => {
+    let his = false;
+    let split = false; // he went somewhere on his own
     let here = null;
     let since = ''; // what's told from the moment they got there
     let cut = false; // a new scene began
@@ -2081,19 +2100,33 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const speechless = text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' ');
     for (const line of speechless.split('\n')) {
       if (/^\s*(?:\*\s*){3}$|^\s*⁂\s*$|\(New scene\)/.test(line)) { here = null; since = ''; cut = true; left.length = 0; continue; }
+      his = /^\s*\([^)]*turn\)/.test(line) || /^\s*~/.test(line);
       for (const said of line.replace(/^\s*\([^)]*turn\)/, ' I ').split(/(?<=[.!?;])\s+/)) {
         if (NEW_SCENE.test(said)) { here = null; since = ''; cut = true; left.length = 0; }
         since += `${said} `;
-        const steps = [[ARRIVES, true], [LEAVES, false]].flatMap(([test, arrives]) => [...said.matchAll(test)].map((found) => ({ arrives, at: found.index, words: found.slice(1).filter(Boolean) })))
+        // With the two of them apart and talking over a radio, only the one in the picture says where the picture is.
+        const alone = his && !new RegExp(`\\b(?:we|us|our|together|you|her|him|them|${names.join('|') || 'we'})\\b(?!['’]s)`, 'i').test(said);
+        if (hersOnly && alone) continue;
+        if (here && PASSES.test(here.tag) && STEPS_OFF.test(said)) { left.push(here); here = null; }
+        const clear = [...said.matchAll(GETS_CLEAR)].map((found) => ({ clear: true, at: found.index, words: [] }));
+        const steps = [...clear, ...[[ARRIVES, true], [LEAVES, false]].flatMap(([test, arrives]) => [...said.matchAll(test)].map((found) => ({ arrives, at: found.index, words: found.slice(1).filter(Boolean) })))]
           .filter(({ at }) => someone.test(said.slice(0, at)) && !NOT_REALLY.test(said.slice(0, at))).sort((a, b) => a.at - b.at);
-        for (const { arrives, words } of steps) {
+        for (const { arrives, words, clear: out } of steps) {
+          if (out) {
+            if (here && here.kind !== 'out') left.push(here);
+            here = { ...OUTSIDE, said: 'outside', told: said.replace(/\s+/g, ' ').trim().slice(0, 200), implied: true };
+            since = `${said} `;
+            outer = null;
+            continue;
+          }
+          if (alone && arrives) split = true;
           const spot = { ...placeNamed(words[words.length - 1]), said: words[0].toLowerCase(), told: said.replace(/\s+/g, ' ').replace(/^[~\s]+/, '').trim().slice(0, 200) };
           const old = here && here.tag !== spot.tag ? here : null;
           if (!arrives) {
             left.push(spot);
             const from = here;
             since = `${said} `;
-            if (!from || from.tag === spot.tag) here = spot.kind !== 'building' ? null : outer && outer.tag !== spot.tag ? { ...outer, told: spot.told, implied: true } : { ...OUTSIDE, said: 'outside', told: spot.told, implied: true };
+            if (from && from.tag !== spot.tag && spot.kind === 'out' && from.kind !== 'out') { left.push(from); here = { ...OUTSIDE, said: 'outside', told: spot.told, implied: true }; } else if (!from || from.tag === spot.tag) here = spot.kind !== 'building' ? null : outer && outer.tag !== spot.tag ? { ...outer, told: spot.told, implied: true } : { ...OUTSIDE, said: 'outside', told: spot.told, implied: true };
             outer = null;
             continue;
           }
@@ -2108,7 +2141,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     // Out of the door is only a guess at where they are, so it doesn't last, and a ride beats it.
     if (here && here.implied && (since.length > 600 || RIDES.test(since))) here = null;
-    return { here, left: left.slice(-6), since, cut };
+    if (split && !hersOnly && APART.test(text.slice(-6000))) {
+      const hers = whereabouts(text, true);
+      if (hers.here || hers.left.length) return hers;
+    }
+    return { here, left: left.filter((spot) => !here || spot.tag !== here.tag).slice(-6), since, cut };
   };
   // A long dinner outlasts the page: NovelAI's editor lets go of the line where they walked in. So the place is saved,
   // and used while the same story hasn't moved them, or started a new scene, since.
@@ -2140,7 +2177,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (here && here.tag !== 'outdoors' && !namesPlace(said, here)) {
       const named = answer.place.where.match(new RegExp(`\\b(?:in|inside|at)\\s+(?:an?|the)\\s+(?:[\\w-]+\\s+){0,3}?(${PLACE_WORD})\\b`, 'i'));
       const spot = named && placeNamed(named[1]);
-      if (spot && spot.kind === 'building' && !namesPlace(told, spot)) spots.push({ ...spot, said: named[1] });
+      if (spot && (spot.kind === 'building' || (spot.kind === 'room' && here.kind === 'out')) && !namesPlace(told, spot)) spots.push({ ...spot, said: named[1] });
     }
     return spots;
   };
@@ -2152,7 +2189,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (!here) return driving || RIDES.test(since) ? '' : 'Nobody has got into a car or any other vehicle, so Place can\'t be one.\n\n';
     if (!left.length) return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nUnless the story since then takes them somewhere else, Place must be there.${RIDES.test(since) ? '' : rides}\n\n`;
     const old = [...new Set(left.map(({ said }) => said))].join(', ');
-    return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nThey have left: ${old}. Unless the moment to draw takes them somewhere else, Place must be ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, and nothing from the places they have left may be in any line.\n\n`;
+    return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nThey have left: ${old}. Unless the moment to draw takes them somewhere else, Place must be ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, and nothing from the places they have left may be in any line.${RIDES.test(since) ? '' : rides}\n\n`;
   };
   // The draft sometimes stays behind when the story moves on. Nothing here runs unless it names a place they've left and not the one they're in.
   const catchUp = (answer, { here, left: gone }, list, invented = []) => {
@@ -2745,16 +2782,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const story = storyNow();
     const name = outfitName(person.name);
     const { looks = [], kind } = (castMember(name) || {}).set || {};
-    const now = { hair: null, eyes: '' };
+    const now = { hair: null, eyes: '', hairBack: 0, eyesBack: 0 };
     if (!looks.length || isMe(name)) return now;
-    const lines = story.split('\n').map((line) => ({ his: /^\s*~/.test(line), text: line.replace(/^\s*~/, '').replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ') }));
+    const lines = story.split('\n').map((line) => ({ size: line.length, his: /^\s*~/.test(line), text: line.replace(/^\s*~/, '').replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ') }));
     const roleplay = lines.some((line) => line.his);
     const narrates = roleplay && lines.some((line) => !line.his && /\bI\b/.test(line.text));
     const alone = cast.filter((other) => other.on && !isMe(other.name)).length < 2;
     const called = new RegExp(`\\b${asPattern(name.split(' ')[0])}\\b`, 'i');
     const she = kind === 'boy' ? /\b(?:he|his)\b/i : /\b(?:she|her)\b/i;
     let started = false;
-    for (const { his, text } of lines) {
+    let left = story.length; // how much of the story comes after the line being read
+    for (const { his, text, size } of lines) {
+      left = Math.max(0, left - size - 1);
       let about = false; // hair was mentioned just before, so "it" can be her hair
       for (const said of text.split(/(?<=[.!?;])\s+/)) {
         const fresh = said.match(NEW_SCENE);
@@ -2762,19 +2801,20 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const hers = called.test(said) || (!his && narrates ? alone && /\b(?:I|my)\b/i.test(said) : alone && she.test(said) && !/\b(?:a|an|the) (?:\w+ )?(?:woman|girl|man|boy|waitress|waiter|stranger|guard|nurse)\b/i.test(said));
         const hair = HAIR.test(said);
         if (hers) {
-          if (hair || (about && /\bit\b/i.test(said))) { now.hair = hairIn(said, looks) || now.hair; about = true; }
+          if (hair || (about && /\bit\b/i.test(said))) { const done = hairIn(said, looks); if (done) { now.hair = done; now.hairBack = left; } about = true; }
           const [off, on] = [said.search(EYES_OFF), said.search(EYES_ON)];
-          if (off >= 0 && off >= on && !NOT_YET.test(said.slice(Math.max(0, off - 40), off))) now.eyes = 'off';
-          else if (on >= 0 && !NOT_YET.test(said.slice(Math.max(0, on - 40), on))) now.eyes = 'on';
+          if (off >= 0 && off >= on && !NOT_YET.test(said.slice(Math.max(0, off - 40), off))) { now.eyes = 'off'; now.eyesBack = left; }
+          else if (on >= 0 && !NOT_YET.test(said.slice(Math.max(0, on - 40), on))) { now.eyes = 'on'; now.eyesBack = left; }
         } else about = hair && about;
       }
     }
     // Once the line has slid off the page, the saved answer stands in for it.
     const saved = (GM_getValue(lookKey(), {}) || {})[name];
-    if (saved && !started && (saved.slid || !story.includes(saved.from[0])) && !goneFrom(saved.from, story, saved.size) && saved.tail.some((sign) => story.includes(sign))) {
-      now.slid = (!now.hair && !!saved.hair) || (!now.eyes && !!saved.eyes);
-      now.hair = now.hair || saved.hair;
-      now.eyes = now.eyes || saved.eyes;
+    if (saved && !started && (saved.slid || !story.includes(saved.from[0])) && !goneFrom(saved.from, story, saved.size)) {
+      const undid = undoneSince(saved.from, saved.tail, story, saved.size);
+      const still = (back) => !undid || back > undid;
+      if (!now.hair && saved.hair && still(saved.hairBack)) { now.hair = saved.hair; now.hairBack = 1e9; now.slid = true; }
+      if (!now.eyes && saved.eyes && still(saved.eyesBack)) { now.eyes = saved.eyes; now.eyesBack = 1e9; now.slid = true; }
     }
     if (story.length > 400) GM_setValue(lookKey(), { ...(GM_getValue(lookKey(), {}) || {}), [name]: { ...now, from: signs(story), tail: tails(story), size: story.length } });
     return now;
@@ -3673,7 +3713,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     store('left', { id: leftId, style: styleText(), ...boxes(), text: promptText(), at: Date.now() });
   };
   let leftId = '';
-  GM_addValueChangeListener('seen', (name, before, seen) => { if (seen && seen.id === leftId) { toldNoTab = false; hideNotice(); } });
+  let lateId = ''; // the one nobody seemed to answer
+  GM_addValueChangeListener('seen', (name, before, seen) => { if (seen && !seen.old && (seen.id === leftId || seen.id === lateId)) { toldNoTab = false; hideNotice(); } });
   const offerSplit = (message) => {
     const link = imageLink(`${NOTICE_BUTTON}display:block;text-align:center;text-decoration:none;cursor:pointer;`, 'Image page');
     on(link, 'click', leaveDraft);
@@ -3702,10 +3743,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     // Only an old tab has answered so far. An up-to-date one in the background can be slower.
     const readyTab = () => { const tab = load('ready', null); return tab && tab.id === id ? tab : null; };
     for (let i = 0; i < 6 && !readyTab() && (load('seen', '') || {}).old && load('seen', '').id === id; i += 1) await wait(250);
+    // A tab in the background, or busy with a picture, can take a few seconds to say so. Only a long silence means there isn't one.
+    const heardBack = () => { const seen = load('seen', ''); return readyTab() || (seen && seen.id === id ? seen : null) || (seen === id ? seen : null); };
+    const taken = () => { const waiting = load('sending', null); return !waiting || waiting.id !== id; }; // only an image tab picks it up
+    for (let i = 0; i < (auto ? 32 : DESKTOP ? 10 : 0) && !heardBack() && !taken(); i += 1) await wait(250);
     readySend();
     sending = false;
     showOpener();
-    const answer = readyTab() || load('seen', '');
+    const answer = heardBack() || (taken() ? { id, version: VERSION } : load('seen', ''));
     const stale = answer && answer.id === id && answer.old;
     if (auto) {
       const heard = answer && answer.id === id && !stale;
@@ -3721,6 +3766,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         if (!toldNoTab && stale) showNotice(status.textContent);
         else if (!toldNoTab) offerSplit(status.textContent);
         toldNoTab = true;
+        lateId = stale ? '' : id;
       }
       return;
     }
@@ -4171,7 +4217,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       store('sending', null);
       store('pending', null);
       store('left', null);
-      if (pending === handed) store('seen', { id: pending.id, version: VERSION });
+      if (pending === handed || (load('seen', '') || {}).id !== pending.id) store('seen', { id: pending.id, version: VERSION });
       for (let i = 0; i < 40 && !promptEditor(); i += 1) {
         if (i % 4 === 2) await openPanel();
         await wait(500);
