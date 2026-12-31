@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.48
+// @version      0.7.49
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.48';
+  const VERSION = '0.7.49';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2152,6 +2152,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const ARRIVES = new RegExp(`\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|up to)\\b)[^.!?;]){0,45}?\\b(?:into|onto|inside|to|in)\\s+${THE_PLACE}|\\b${GOING}\\b(?:(?!\\b(?:towards?|for|past|to)\\b)[^.!?;]){0,30}?\\b(?:along|down|up|across|over|through)\\s+${THE_WAY}|\\b(?:enter(?:s|ed|ing)?|reach(?:es|ed|ing)?|arriv\\w+ (?:at|in))\\s+${THE_PLACE}|\\b${GOING}\\b(?:\\s+\\w+){0,2}?\\s+(outside)\\b(?! (?:the|a|an|my|his|her|our)\\b)|\\b(?:sit|sits|sat|sitting|stay|stays|stayed|staying|wait|waits|waited|waiting|settl\\w+)\\b[^.!?;,]{0,45}?\\b(?:in|inside)\\s+${THE_PLACE}`, 'gi');
   const LEAVES = new RegExp(`\\b(?:leav(?:e|es|ing)|left|exit(?:s|ed|ing)?|flee|flees|fled)\\s+${THE_PLACE}|\\b${GOING}\\b[^.!?;,]{0,30}?\\bout of\\s+${THE_PLACE}`, 'gi');
   const NOT_REALLY = /\bminute(?:['’]?s)?['’]?\s*$|\b(?:a|an|the)\s+(?:(?:short|long|quick|brief)\s+)?$|\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|may|must|can|cannot|to|if|before|until|once|not|never|without|instead of|let['’]?s|imagin\w+|remember\w*|n['’]t)\b(?:\s+[\w'’]+){0,3}\s*$|['’]ll(?:\s+\w+){0,3}\s*$|n['’]t(?:\s+\w+){0,3}\s*$|\b(?:had|['’]d)(?:\s+\w+){0,2}\s*$|['’]d(?:\s+\w+){0,2}\s*$/i;
+  // Into the shower, or into the bathroom with an armful of clothes. The word itself isn't a place on the list.
+  const TO_WASH = new RegExp(`\\b${GOING}\\b[^.!?;]{0,30}?\\b(?:into|in|under) the (?:hot |warm |cold )?(?:shower|bath|bathtub|tub)\\b(?!room)`, 'gi');
+  const CARRIES = new RegExp(`\\b(?:took|take|takes|taking|br(?:ing|ings|inging|ought)|carr(?:y|ies|ied|ying))\\b[^.!?;]{0,45}?\\b(?:into|to)\\s+${THE_PLACE}\\s+with (?:me|us|him|her|them)\\b`, 'gi');
   const whereabouts = (text, hersOnly = false) => {
     let his = false;
     let split = false; // he went somewhere on his own
@@ -2174,7 +2177,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         if (hersOnly && alone) continue;
         if (here && PASSES.test(here.tag) && STEPS_OFF.test(said)) { left.push(here); here = null; }
         const clear = [...said.matchAll(GETS_CLEAR)].map((found) => ({ clear: true, at: found.index, words: [] }));
-        const steps = [...clear, ...[[ARRIVES, true], [LEAVES, false]].flatMap(([test, arrives]) => [...said.matchAll(test)].map((found) => ({ arrives, at: found.index, words: found.slice(1).filter(Boolean) })))]
+        const washes = here && here.tag === 'locker room' ? [] : [...said.matchAll(TO_WASH)].map((found) => ({ arrives: true, at: found.index, words: ['bathroom', 'bathroom'] }));
+        const steps = [...clear, ...washes, ...[[ARRIVES, true], [CARRIES, true], [LEAVES, false]].flatMap(([test, arrives]) => [...said.matchAll(test)].map((found) => ({ arrives, at: found.index, words: found.slice(1).filter(Boolean) })))]
           .filter(({ at }) => someone.test(said.slice(0, at)) && !NOT_REALLY.test(said.slice(0, at))).sort((a, b) => a.at - b.at);
         for (const { arrives, words, clear: out } of steps) {
           if (out) {
@@ -2257,7 +2261,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return `Where they are now: ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, because the story says: ${here.told}\nThey have left: ${old}. Unless the moment to draw takes them somewhere else, Place must be ${here.tag === 'outdoors' ? 'outside' : `the ${here.said}`}, and nothing from the places they have left may be in any line.${RIDES.test(since) ? '' : rides}\n\n`;
   };
   // The draft sometimes stays behind when the story moves on. Nothing here runs unless it names a place they've left and not the one they're in.
-  const catchUp = (answer, { here, left: gone }, list, invented = []) => {
+  const catchUp = (answer, { here, left: gone, since: toldSince = '' }, list, invented = []) => {
     if (!here && !invented.length) return '';
     if (!here) here = { kind: '', tag: '', said: '', told: '', words: ['(?!)'] };
     const left = [...gone, ...invented];
@@ -2267,6 +2271,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const said = `${answer.place.where} ${answer.place.tags.join(' ')}`;
     const stuck = left.filter((spot) => namesPlace(said, spot));
     if (!stuck.length || here.tag && here.tag !== 'outdoors' && namesPlace(said, here)) return '';
+    // From one room to another in the same house, a room the story has named since is more likely right than the last step that was spotted.
+    if (here.kind === 'room' && stuck.every((spot) => spot.kind === 'room' && !invented.includes(spot) && namesPlace(toldSince, spot))) return '';
     const wrong = new Set(answer.place.tags.filter((tag) => !/^(?:day|night|evening|sunset|dusk|dawn|morning|rain|snow|fog|dark|dim lighting)$/.test(tag)));
     const inside = here.kind !== 'out';
     const known = !!here.tag;
@@ -2751,6 +2757,52 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return found;
   };
+  // ---- In the shower or the bath ----
+  // Clothes, glasses and jewelry are off from getting in until they're dressed, or until they've gone somewhere else.
+  const GETS_WET = /\b(?:g[eo]t(?:s|ting)?|step\w*|climb\w*|slip\w*|slid\w*|sank|sink\w*|stood|stand\w*|duck\w*|soak\w*|lay|lie|lies|lying) (?:back |down |my\w+ |her\w+ |him\w+ )?(?:in(?:to)?|under) the (?:hot |warm |cold |running )?(?:shower|bath|bathtub|tub|water|spray)\b(?!room)|\b(?:ha(?:d|ve|s|ving)|t[ao]k(?:e|es|ing)|took) a (?:\w+ )?(?:shower|bath)\b(?!room)|\bshower(?:ed|ing)\b|\bscrubbed my\w+/i;
+  const GETS_DRY = /\b(?:g[eo]t(?:s|ting)?|step\w*|climb\w*|came|come|comes) out of the (?:shower|bath|bathtub|tub)\b(?!room)|\bturn\w* (?:the (?:water|shower|taps?) off|off the (?:water|shower|taps?))|\b(?:dr(?:y|ied|ies|ying)|towel\w*) (?:my|her|him)\w*/i;
+  const MOVES_ON = /\b(?:went|go|goes|came|come|comes|walk\w*|padded|head\w*|hurried|ran|return\w*) (?:\w+ )?(?:(?:in)?to|down|downstairs|up|upstairs|out|back|outside)\b(?! of the (?:shower|bath|bathtub|tub)\b)(?! the (?:shower|bath|bathtub|tub|bathroom)\b)/i;
+  const IN_THEM = /\b(?:fully (?:clothed|dressed)|still dressed|in (?:my|her|his) clothes|with (?:my|her|his) clothes on|clothes and all)\b/i;
+  const washing = (name, text = storyNow().slice(-6000)) => {
+    const mine = isMe(name);
+    const kind = ((castMember(name) || {}).set || {}).kind;
+    const theirs = new RegExp(`\\b(?:${{ girl: 'she|her', boy: 'he|his' }[kind] || 'she|her|he|his'}|${asPattern(name.split(' ')[0])})\\b`, 'i');
+    const garments = (words) => (words.toLowerCase().match(/[a-z-]+/g) || []).filter((word) => KINDS.some((test) => test.test(word)));
+    let state = '';
+    let ready = []; // the change of clothes they took in with them
+    let listing = 0;
+    for (const line of text.split('\n')) {
+      const his = /^\s*~/.test(line);
+      for (const words of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/(?<=[.!?])\s+/)) {
+        const said = asTags(words);
+        if (NEW_SCENE.test(said) && !/^\W*(?:\w+ ){0,3}(?:minutes?|meanwhile|later)\b/i.test(said) && state) state = 'done';
+        listing -= 1;
+        if (!theirs.test(said) && (his !== mine || !/\b(?:i|my)\b/i.test(said))) continue;
+        if (happens(said, /\b(?:change of|clean|fresh|spare|some) clothes\b|\b(?:something|clothes) to (?:wear|change into)\b/i)) { ready = []; listing = 3; }
+        if (listing > 0) ready.push(...garments(said));
+        const dressed = happens(said, NEW_CLOTHES) || (happens(said, PUT_ON) && (garments(putOn(said)).length || /\b(?:them|everything) on\b/i.test(said)) && !someoneElse(said, name, kind));
+        const steps = [[GETS_WET, 'in'], [GETS_DRY, 'out'], [MOVES_ON, 'done']].map(([test, to]) => {
+          const at = said.search(test);
+          // "When I was clean I went back" has happened, so only wanting to and not doing it count against going.
+          const real = to === 'done' ? !/\b(?:want\w*|would|could|should|might|must|if|going to|not|never|before|until)\b[^,]*$|n['’]t\b[^,]*$/i.test(said.slice(0, Math.max(0, at))) : happens(said, test);
+          return { to, at: real ? at : -1 };
+        });
+        if (dressed) {
+          steps.push({ to: 'done', at: Math.max(said.search(NEW_CLOTHES), said.search(PUT_ON)) });
+          const named = happens(said, PUT_ON) ? garments(putOn(said)) : [];
+          if (state && named.length) ready = named;
+        }
+        for (const { to, at } of steps.sort((a, b) => a.at - b.at)) {
+          if (at < 0) continue;
+          if (to === 'in') state = IN_THEM.test(said) || state === 'clothed' ? 'clothed' : 'in';
+          else if (state === 'in' || state === 'out') state = to;
+          else if (state === 'clothed' && to === 'done') state = '';
+        }
+      }
+    }
+    const list = loadTagList();
+    return { state, wet: state === 'in' || state === 'out', ready: [...new Set(ready)].map((word) => list.exact(word) || word) };
+  };
   const keepOutfit = (person, outfit, everyday) => {
     const name = outfitName(person.name);
     const list = loadTagList();
@@ -2788,6 +2840,19 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const late = changesIn(story.slice(-RECENT_CHARS), name);
       if (late.instead && !changes.kinds.size && !saved.some((tag) => new RegExp(`\\b(?:${ONE_PIECE})$`).test(tag))) changes = late;
     }
+    // Washed since the last picture and out again: whatever they had on before is off, so it's the clothes they took in with them.
+    const byHand = (GM_getValue(pastKey(), [])[0] || {}).byHand;
+    const lately = since(from, story, story.slice(-RECENT_CHARS));
+    let wash = washing(name, lately);
+    if (wash.state !== 'done' && !byHand && saved.some((tag) => FOR_A_WHILE.test(tag))) wash = washing(name);
+    if (wash.state === 'done') {
+      const told = outfit && outfit.from === 'story' && outfit.tags.some((tag) => BODY.test(tag) && !saved.includes(tag) && !saved.some((own) => FOR_A_WHILE.test(own) && kindOf(own).test(tag)));
+      const day = load(dayKey(), {})[name];
+      outfitNote += `\n${name} has had a wash and dressed again.`;
+      if (told) return outfit;
+      if (wash.ready.length) return { name: person.name, from: 'story', tags: wash.ready };
+      if (day && saved.some((tag) => FOR_A_WHILE.test(tag))) return { name: person.name, from: 'kept', tags: day };
+    }
     if (changes.all) { outfitNote += `\n${name}'s saved outfit came off, because the story says: ${changes.why.slice(0, 160)}`;
       const worn = changes.instead && !(outfit && outfit.tags.some((tag) => new RegExp(`\\b(?:${ONE_PIECE})$`).test(tag)));
       const day = load(dayKey(), {})[name];
@@ -2823,12 +2888,16 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const list = loadTagList();
     const { clothes = [] } = (castMember(person.name) || {}).set || {};
     const usual = clothes.filter((tag) => BODY.test(tag)).map((tag) => tag.split(' ')[0]).find((word) => COLOUR_WORD.test(word));
+    const below = clothes.filter((tag) => /\b(?:skirt|pants|shorts|jeans)$/.test(tag)).map((tag) => tag.split(' ')[0]).find((word) => COLOUR_WORD.test(word));
     const mine = isMe(person.name);
     const told = plainWords(storyNow().split('\n').filter((line) => /^\s*~/.test(line) === mine).join('\n'));
-    return { ...outfit, tags: outfit.tags.map((tag) => {
-      if (!/^(?:pajamas|nightgown|swimsuit|bikini|bathrobe)$/.test(tag)) return tag;
+    return { ...outfit, tags: outfit.tags.flatMap((tag) => {
+      const legs = /^(?:skirt|pants|shorts|jeans)$/.test(tag);
+      if (!legs && !/^(?:pajamas|nightgown|swimsuit|bikini|bathrobe|blouse|shirt|sweater|dress)$/.test(tag)) return tag;
+      if (outfit.tags.some((own) => own !== tag && own.endsWith(` ${tag}`) && COLOUR_WORD.test(own.split(' ')[0]))) return tag;
       const said = [...told.matchAll(new RegExp(`\\b(black|white|grey|blue|red|green|brown|yellow|pink|purple|orange) (?:[a-z-]+ )?${tag}\\b`, 'g'))].pop();
-      return list.exact(`${said ? said[1] : usual} ${tag}`) || tag;
+      const dyed = list.exact(`${said ? said[1] : (legs && below) || usual} ${tag}`);
+      return dyed ? [dyed, ...(dyed.endsWith(` ${tag}`) ? [] : [tag])] : tag; // a red blouse is "red shirt" to it, so blouse is said too
     }) };
   };
   // "Dirty brown dungarees" is no tag, but "dirty clothes" is.
@@ -2839,6 +2908,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const applyOutfit = (person, outfits, states) => {
     const known = castMember(person.name);
+    // For anyone under 18 this marks them bare, so the picture isn't sent at all.
+    if (washing(outfitName(person.name)).wet) {
+      const usual = (known && known.set && known.set.clothes) || [];
+      const off = (tag) => !/^(?:holding|carrying|unworn)\b|\btowel\b/.test(tag) && (usual.includes(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)) || /\bholster$/.test(tag));
+      return { ...person, tags: person.tags.filter((tag) => !off(tag)), worn: [], altered: [], from: 'story', bare: true, state: 'washing' };
+    }
     const everyday = plainOutfit((known && known.set && known.set.clothes) || []);
     const age = ageOf(person);
     const grown = age ? age >= 18 : person.tags.includes('adult');
@@ -2942,9 +3017,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const LOOSE_HAIR = /^(?:(?:very |absurdly )?long|big|flowing|messy) hair$/;
   const looksChange = (person) => {
     const { looks = [] } = (castMember(person.name) || {}).set || {};
-    const { hair, eyes: told, bed } = looksNow(person);
-    const eyes = bed === 'asleep' ? 'off' : told;
-    const inBed = bed === 'asleep' || bed === 'reading';
+    const { hair: styled, eyes: told, bed } = looksNow(person);
+    const { wet } = washing(outfitName(person.name));
+    const hair = wet && looks.some((tag) => HAIRDO.test(tag)) ? ['hair down'] : styled;
+    const eyes = wet || bed === 'asleep' ? 'off' : told;
+    const inBed = wet || bed === 'asleep' || bed === 'reading';
     const up = !!hair && hair.includes('hair up') && !hair.some((tag) => looks.includes(tag));
     const gone = looks.filter((tag) => (up && LOOSE_HAIR.test(tag)) || (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)) || (inBed && /\b(?:earrings?|necklace)$/.test(tag)));
     return { gone, add: hair ? hair.filter((tag) => !looks.includes(tag)) : [], hair, eyes, wears: looks.some((tag) => EYEWEAR.test(tag)) };
@@ -3000,7 +3077,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const clothesWarning = () => {
     const ageless = draft.people.filter((person) => !ageOf(person)).map((person) => person.name);
     const askAge = ageless.length ? ` I don't know how old ${ageless.join(' or ')} is, so type it in.` : '';
-    const bare = draft.people.filter((person) => !outfit(person)).map((person) => person.name);
+    const bare = draft.people.filter((person) => !outfit(person) && person.state !== 'washing').map((person) => person.name);
     if (bare.length) return ` No clothes listed for ${bare.join(' or ')}, so add some, such as grey jacket.${askAge}`;
     return new Set(draft.people.map(outfit)).size < draft.people.length ? ' Two of them are wearing the same thing, so change one if that\'s not right.' + askAge : askAge;
   };
@@ -3180,7 +3257,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const keptOff = new Set();
       // A tie of his that slipped into the last picture shouldn't be handed on.
       for (const person of shown) if (lastOutfits[person.name]) lastOutfits[person.name] = lastOutfits[person.name].filter((tag) => !notTheirs(owners, [], list)(tag, person));
-      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...onlyTalkedAbout(), ...newMoment()], matches);
+      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] && !washing(person.name).wet ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...onlyTalkedAbout(), ...newMoment()], matches);
       putRight(answer);
       // It asked for a picture without the player, then put them in it: "man at stove in background". So they belong in it.
       if (view === 'auto' && answer.view === 'out' && answer.shots.some((shot) => shot.both)) {
