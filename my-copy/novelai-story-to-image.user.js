@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.42
+// @version      0.7.43
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.42';
+  const VERSION = '0.7.43';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -674,6 +674,30 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     } catch (error) { return false; }
   });
   const inScene = (person, text) => person.always || [person.name, ...person.keys].some((key) => key && keyFits(key, text));
+  // Named isn't the same as there. People are there when the story shows them doing something, or somebody speaks to them.
+  // Talked about, thought about or remembered, they stay out of the picture.
+  const THINKS_OF = /\b(?:about|of|like|unlike|than|to be|weren['’]?t|wasn['’]?t|isn['’]?t|remember\w*|recall\w*|mention\w*|miss(?:ed|es|ing)?|blam\w+|imagin\w+|pictur\w+|because of|thanks to|since|ex|former|named|called|ask\w* after)\s+(?:[\w'’-]+\s+){0,2}$/i;
+  const BODY_PARTS = 'hands?|eyes?|voice|face|arms?|fingers?|head|mouth|smile|gaze|shoulders?|breath|lips|hair|brow|jaw|laugh|grin|expression|fist|knees?|feet|foot|back';
+  const isThere = (person, near, before = '') => {
+    if (person.always) return true;
+    const names = [person.name, ...person.keys].filter((key) => key && !/^\/|&/.test(key)).map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length);
+    const patterns = person.keys.filter((key) => /^\//.test(key)).map((key) => (key.match(/^\/(.+)\/[a-z]*$/) || [])[1]).filter(Boolean);
+    const first = person.name.split(' ')[0];
+    if (first.length > 2 && !/^(?:the|mrs?|ms|miss|dr|sir|lady|lord|captain|colonel|major|professor|father|sister|brother|old|young)$/i.test(first)) names.push(first);
+    const known = names.includes(first) && new RegExp(`(?<![\\p{L}\\p{N}])${first}(?![\\p{L}\\p{N}])`, 'u').test(near); // Frank, but not frank
+    if (!known && !inScene(person, near)) return false;
+    let name;
+    try { name = `(?<![\\p{L}\\p{N}])(?:${[...names, ...patterns].join('|')})(?![\\p{L}\\p{N}])`; new RegExp(name, 'u'); } catch (error) { return true; }
+    const called = new RegExp(`(?:^|[,.!?…—-]\\s*|\\b(?:[Hh]ey|[Oo]h|[Hh]ello|[Hh]i|[Tt]hanks|[Tt]hank you|[Ss]orry|[Pp]lease|[Yy]es|[Nn]o|[Dd]ear)\\s+)${name}\\s*(?:[,.!?…—-]|$)`, 'u');
+    const quotes = (text) => [...text.matchAll(/"([^"\n]*)(?:"|$)|“([^”\n]*)(?:”|$)/gm)].map((found) => (found[1] || found[2] || '').trim());
+    if (quotes(near).some((said) => called.test(said))) return true;
+    const shows = (text) => text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' " ').split(/(?<=[.!?])\s+|\n+/).some((line) => [...line.matchAll(new RegExp(name, 'gu'))].some((found) => {
+      const [front, after] = [line.slice(0, found.index), line.slice(found.index + found[0].length)];
+      if (THINKS_OF.test(front) || /^\s+(?:had|would have|used to|might have)\b|^['’]d\b/i.test(after)) return false;
+      return !/^['’]s?\b/.test(after) || new RegExp(`^['’]s? (?:\\w+ )?(?:${BODY_PARTS})\\b`, 'i').test(after);
+    }));
+    return shows(near) || shows(before.split(/^\s*(?:\*\s*){3}$|^\s*⁂\s*$/m).pop().slice(-6000));
+  };
 
   // ---- Checking tags against Danbooru's ----
   const cleanTag = (tag) => tag.toLowerCase().replace(/["“”|{}[\]<>]|::/g, '').replace(/_/g, ' ').replace(/\s+/g, ' ')
@@ -1277,7 +1301,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   // The reason this picture can't be made, or nothing. It reads the prompt exactly as it would be sent.
   const youngProblem = () => {
     const text = promptText().replace(/-\d*\.?\d+::[^:]*::/g, ' ');
-    const drawn = draft ? draft.people : cast.filter((person) => person.on);
+    const drawn = draft ? draft.people : cast.filter((person) => person.on || person.near);
     const me = meBox.value.trim();
     const young = [...drawn, ...(draft ? childHere : []), ...(me ? [{ name: me }] : [])].filter(isYoung);
     if (!young.length && !YOUNG.test(text)) return '';
@@ -1839,7 +1863,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const age = me ? ageOf(me) : 0;
     return { boy: age && age < 18 ? 'boy' : 'man', girl: age && age < 18 ? 'girl' : 'woman' }[me && me.set && me.set.kind] || 'person';
   };
-  const summaryFor = (view, text) => (view === 'pov' ? text : view === 'with' ? text.replace(/\b(the) viewer\b/gi, (all, the) => `${the} ${myWord()}`) : withoutViewer(text));
+  const summaryFor = (view, text) => (view === 'pov' ? text : view === 'with' ? text.replace(/\b(the) viewer\b/gi, (all, the) => `${the} ${myWord()}`).replace(/\bthe (man|woman)\b[^.!?]*/gi, (part, who) => part.slice(0, 7).concat(part.slice(7).replace(new RegExp(`\\bthe ${who}['’]s\\b`, 'gi'), who.toLowerCase() === 'man' ? 'his' : 'her'))) : withoutViewer(text));
   const HANDS_ON = /\bviewer(?:['’]s (?:hands?|fingers|arms?)\b|[^.]*\b(?:unbuckl|hold|touch|reach|grab|hand(?:s|ing) |pull|push|carr|catch|lift|help|wip|bandag|strok|pat(?:s|ting)|offer|pass(?:es|ing) |pour|open))/i;
   const FACING = /^(?:face-to-face|facing each other)$/;
   const applyView = (view, again) => {
@@ -2549,7 +2573,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const HEAD_COVER = /^hood up$|\b(?:headscarf|hijab|helmet|balaclava)$/;
   const headCovered = (person) => !person.shadow && person.tags.some((tag) => HEAD_COVER.test(tag) && !/^(?:unworn|holding|carrying)\b/.test(tag));
   // Pushed up, pulled down, slipping off or on bare skin that shows, it isn't covering anything.
-  const NOT_COVERING = /\b(?:lift|lifted|lifting|pulled|pull|down|aside|off[ -]shoulders?|slipping|undressing|nude|naked|topless|breasts?|cleavage|nipples|underwear|panties|bra|see-through)\b/;
+  const NOT_COVERING = /\b(?:cloth(?:es|ing)|hoodie|coat|jacket|blazer|cardigan|robe|shirt|top|sweater|dress|skirt) (?:lift(?:ed)?|pull(?:ed)?|down|aside|slip\w*|tug)\b|\b(?:off[ -]shoulders?|undressing|nude|naked|topless|breasts? out|bare breasts?|cleavage|nipples|underwear|panties|bra|see-through)\b/;
   const overOf = (person) => person.tags.some((tag) => NOT_COVERING.test(tag) && !/\bhair\b|^look/.test(tag) && !((castMember(person.name) || {}).set || { looks: [] }).looks.includes(tag)) ? undefined : person.tags.find((tag) => SLEEVED.test(tag) && !/^(?:sleeveless|unworn|holding|carrying|open)\b/.test(tag));
   // Pulled on over the head, or done up, it hides the front as well. Otherwise it hangs open and shows what's under it.
   const DONE_UP = /\bhoodie$|^(?:buttoned|zipped|closed|belted|done-up)\b/;
@@ -2926,7 +2950,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   };
   const findCast = () => {
     const near = `${earlierText(false).recent.slice(-1500)}\n${chosen ? chosen.text : ''}`;
-    cast = (pageBook.length ? pageBook : load(bookKey(), [])).map((person) => ({ ...person, on: inScene(person, near) }));
+    const before = storyNow();
+    cast = (pageBook.length ? pageBook : load(bookKey(), [])).map((person) => ({ ...person, on: isThere(person, near, before), near: inScene(person, near) }));
     showCast();
   };
   on(bookButton, 'click', () => bookFile.click());
@@ -3027,6 +3052,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       // A tie of his that slipped into the last picture shouldn't be handed on.
       for (const person of shown) if (lastOutfits[person.name]) lastOutfits[person.name] = lastOutfits[person.name].filter((tag) => !notTheirs(owners, [], list)(tag, person));
       const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...newMoment()], matches);
+      const absent = (item) => { const known = castMember(item.name); return !!known && !known.on && !!known.near && !isMe(known.name); };
+      if (answer.people.some((person) => !absent(person))) for (const key of ['people', 'outfits', 'states', 'moods']) answer[key] = answer[key].filter((item) => !absent(item));
       if (run === draftRun) say('Checking the tags...');
       if (run !== draftRun) return;
       // The story's own comings and goings back the answer up, in case it forgot the car.
