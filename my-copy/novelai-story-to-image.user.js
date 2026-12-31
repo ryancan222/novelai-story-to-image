@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.47
+// @version      0.7.48
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.47';
+  const VERSION = '0.7.48';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -422,6 +422,15 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     if (/\b(?:one|single|other|lone|missing|lost|left|right) (?:[a-z]+ )?glove\b|\bglove (?:off|in|from)\b/i.test(storyNow().slice(-RECENT_CHARS))) return answer;
     return answer.replace(/\b(?:single|one) ((?:[a-z-]+ ){0,2})gloves?\b/gi, '$1gloves');
   };
+  // One picture has one distance and is seen from one side. The first of each counts.
+  const oneFrame = (tags) => {
+    const groups = [/^(?:(?:very|extreme) )?(?:wide shot|full body|cowboy shot|medium shot|long shot|upper body|portrait|head and shoulders|close-?up)$/, /^(?:from (?:the )?(?:side|behind|front)|straight[- ]on)$/];
+    const close = /^(?:extreme )?close-?up$|^portrait$|^head and shoulders$/;
+    return tags.filter((tag, i) => groups.every((group) => {
+      const first = group.test(tag) && tags.find((other) => group.test(other));
+      return !first || first === tag || (close.test(first) && close.test(tag));
+    }));
+  };
   // "Outfit: Ann = story: red coat; Bea = everyday: blue dress" is two people on one line.
   const onePerLine = (text) => text.replace(/^[ \t]*(Outfit|State|Mood):.*$/gim, (line, label) => line.replace(/;\s*(?=[^;:=\n]+=)/g, `\n${label}: `));
   const parseAnswer = (answer) => {
@@ -451,11 +460,12 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const text = whole.slice(Math.max(0, tagsAt)).replace(/^\s*Tags:/i, '');
     const view = (text.match(/^\s*View:\s*(pov|camera|together)\b/im) || [])[1];
     const shots = [...text.matchAll(/^[ \t]*Shot\s*(pov|camera|together)?[^:=\n]*:(?:([^=\n]*)=)?(.*)$/gim)]
-      .map(([, kind, why, line]) => {
+      .flatMap(([, kind, why, line]) => {
         const part = (name) => (line.match(new RegExp(`\\b${name}:((?:(?!\\b(?:face|hides):).)*)`, 'i')) || [])[1] || '';
         const list = line.split(/[;,.]?\s*\b(?:face|hides):/i)[0];
         const [face, hides] = [part('face').replace(/[;.\s]+$/, ''), part('hides')];
-        return { pov: /pov/i.test(kind || ''), both: /together/i.test(kind || ''), why: tidy(why || '', false).replace(/[.\s]+$/, ''), tags: splitTags(list), noFace: /^\s*(?:hidden|none|not visible|n\/a)\b/i.test(face), face: splitTags(face).filter((tag) => !/^(?:hidden|none|not visible|n\/a)\b/.test(tag)), hides: splitTags(hides).filter((tag) => tag !== 'none') };
+        // "Upper body, from side; or close-up, her face on the left" is two pictures. Sent as one, NovelAI draws her twice.
+        return list.split(/[;.]\s*or\b[:,]?\s+|,?\s+or\s+(?=(?:(?:very|extreme) )?(?:wide|close|cowboy|upper|portrait|full body|medium|long shot))|\(\d\)\s*/i).filter((one) => /\w/.test(one)).map((one) => ({ pov: /pov/i.test(kind || ''), both: /together/i.test(kind || ''), why: tidy(why || '', false).replace(/[.\s]+$/, ''), tags: oneFrame(splitTags(one)), noFace: /^\s*(?:hidden|none|not visible|n\/a)\b/i.test(face), face: splitTags(face).filter((tag) => !/^(?:hidden|none|not visible|n\/a)\b/.test(tag)), hides: splitTags(hides).filter((tag) => tag !== 'none') }));
       }).filter((shot) => shot.tags.length);
     const [shared, ...lines] = text.replace(/^[ \t]*(?:View\b|Shot\b[^:=\n]*):.*$/gim, '').split(/^\s*Character[^:\n]*:/im);
     const [head, ...rest] = shared.split(/\bSummary:/i);
@@ -473,7 +483,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       view: view && { pov: 'pov', camera: 'out', together: 'with' }[view.toLowerCase()],
       tags: splitTags(tags),
       details: splitTags(details).filter((tag) => !/^(?:none|n\/a|nothing)$/.test(tag)).slice(0, 3),
-      summary: tidy(rest.join(' ').split(/\n\s*(?:Tags|Details|Unseen|State|Outfit|Where|Mood|Earlier|Now|Place):/i)[0], true),
+      summary: tidy(rest.join(' ').split(/\n\s*(?:Tags|Details|Unseen|State|Outfit|Where|Mood|Earlier|Now|Place):/i)[0], true).split(/(?<=[.!?])\s+/).filter((line) => line.length < 16 || !`${getInstruction()}\n${DEFAULT_INSTRUCTION}`.toLowerCase().includes(line.toLowerCase())).join(' '),
       people: lines.map((line) => {
         const [, name, list] = line.split('\n')[0].match(/^\s*([^=:]*?)\s*[=:](.*)$/) || [0, 'Person', line.split('\n')[0]];
         return { name, tags: splitTags(list) };
@@ -1474,7 +1484,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     }
     store(outfitKey(), saved);
     keepRecord(storyNow().slice(0, draftedLength), before);
-    lastFraming = field(shotBox).replace(/^\|\||\|\|$/g, '').replace(/\|/g, '; or ').replace(/0\.\d::| ::/g, '');
+    lastFraming = field(shotBox).replace(/^\|\||\|\|$/g, '').split('|').map((shot, i, all) => (all.length > 1 ? `(${i + 1}) ${shot.trim()}` : shot)).join(' ').replace(/0\.\d::| ::/g, '');
     rememberPicture();
   };
   // ---- Not the same picture twice ----
@@ -1498,7 +1508,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   const newMoment = () => {
     const shown = shownBefore();
     if (!shown.length) return [];
-    return [`Pictures already made from this story, newest first:\n${shown.map((item, i) => `${i + 1}. ${item.summary && !NAMES_CLOTHES.test(item.summary) ? item.summary : item.did.filter((tag) => !NAMES_CLOTHES.test(tag)).slice(0, 14).join(', ')}${item.framed && i < 2 ? ` Framed: ${item.framed}.` : ''}`).join('\n')}
+    return [`Pictures already made from this story, newest first:\n${shown.map((item, i) => `${i + 1}. ${item.summary && !NAMES_CLOTHES.test(item.summary) ? item.summary : item.did.filter((tag) => !NAMES_CLOTHES.test(tag)).slice(0, 14).join(', ')}${item.framed && i < 2 ? ` Framed: ${item.framed.split('; or ').map((shot, n, all) => (all.length > 1 ? `(${n + 1}) ${shot}` : shot)).join(' ')}.` : ''}`).join('\n')}
 This one must look clearly different from all of them at a glance, so settle that before the Now line. First look for a movement, a gesture, a look or something being handled in The moment to draw that they haven't shown. If there isn't one, take it from Leading up to it. If that is only talk and thought too, take the latest one from Just before that they haven't shown, or give the person a small natural movement that suits what they are saying and where they are, such as turning round, getting up, reaching for something, or looking at what they are talking about. Only pick a moment from the same place as now, in the clothes they are wearing now. Never bring back something the story has since put down, put away or finished with. Then make Now, Mood, Tags, Summary, Shot and Character lines all describe that one moment. Place, Earlier, State and Outfit stay true to the end of the scene. Don't repeat the body position, the place of the hands, the expression or the framing of the pictures above unless the newest sentences say it again in so many words. The strongest picture may be led by something other than a face, such as what is in their hands, what they are looking at, or how the place looks around them, with the person still in it.`];
   };
   // The draft tends to hang on to a pose. One that was in both of the last two pictures goes, unless this passage says it.
@@ -2880,7 +2890,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const EYES_ON = new RegExp(`\\b(?:put\\w*|slip\\w*|slid\\w*|push\\w*|settl\\w*) (?:(?:back )?on )?${GLASSES}(?: (?:back )?(?:on|up)\\b)?|\\b(?:through|behind|over(?: the (?:top|rims?) of)?) (?:my|her|his) (?:glasses|spectacles)\\b`, 'i');
   // Nobody sleeps in glasses and hoops. In bed they're off without being told, until they're up again.
   const TO_BED = /\b(?:g[eo]t(?:s|ting)?|climb\w*|crawl\w*|slip\w*|slid\w*) (?:back )?(?:into|in) (?:my |her |his |the )?bed\b|\bwent to sleep\b|\bpull\w* the (?:\w+ )?(?:quilt|duvet|covers|blankets?|bedclothes) (?:up|over|around|round|to)\b/i;
-  const OUT_OF_BED = /\b(?:w[ao]ke|woken|wak(?:es|ing)|awoke|out of bed|g[eo]t(?:s|ting)? (?:up|dressed)|threw (?:off|back) the)\b/i;
+  const OUT_OF_BED = /\b(?:st(?:oo|an)d(?:s|ing)? up|on my feet|(?:went|walked|padded|came) (?:in)?to the (?!bed)|(?:went|walked|padded|came) down(?:stairs)?|w[ao]ke|woken|wak(?:es|ing)|awoke|out of bed|g[eo]t(?:s|ting)? (?:up|dressed)|threw (?:off|back) the)\b/i;
   const lookKey = () => `looksNow:${storyKey()}`; // holds snippets of story, so in Violentmonkey's storage only
   // Whose hair a sentence is about: in a reply, I is the one drawn, unless nobody there says I.
   const looksNow = (person) => {
@@ -3172,6 +3182,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       for (const person of shown) if (lastOutfits[person.name]) lastOutfits[person.name] = lastOutfits[person.name].filter((tag) => !notTheirs(owners, [], list)(tag, person));
       const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...onlyTalkedAbout(), ...newMoment()], matches);
       putRight(answer);
+      // It asked for a picture without the player, then put them in it: "man at stove in background". So they belong in it.
+      if (view === 'auto' && answer.view === 'out' && answer.shots.some((shot) => shot.both)) {
+        const mine = new RegExp(`\\b(?:${myWord()}|${asPattern((meBox.value.trim() || 'the player').split(' ')[0])})\\b`, 'i');
+        const kind = { man: 'boy', woman: 'girl' }[myWord()];
+        const alike = answer.people.some((person) => !isMe(person.name) && person.tags.includes(kind));
+        if (kind && !alike && answer.shots.some((shot) => !shot.pov && !shot.both && shot.tags.some((tag) => mine.test(tag) && !/^(?:looking|facing|watching|gazing|glancing)\b/.test(tag)))) answer.view = 'with';
+      }
       if (run === draftRun) say('Checking the tags...');
       if (run !== draftRun) return;
       // The story's own comings and goings back the answer up, in case it forgot the car.
@@ -3326,12 +3343,17 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       };
       // The player, for pictures of both of them: clothes and actions from the Unseen line, and nothing of the face.
       const shadowOf = (name) => {
-        const garments = answer.unseen.filter((tag) => CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
+        // He's in his socks and trunks, if he says he took the rest off.
+        const lately = storyNow().split('\n').filter((line) => /^\s*~/.test(line)).join('\n').replace(/"[^"\n]*(?:"|$)/g, ' ');
+        const stripped = /\b(?:t[ao]k(?:e|es|ing)|took) off (?:my|his|her)\b|\bundress|\bnothing (?:but|on)\b|\bstrip(?:s|ped)?\b/i.test(lately);
+        const NEARLY = /^(?:shirtless|topless male|bare chest|trunks|boxers|boxer (?:shorts|briefs)|briefs|(?:male )?underwear)$/;
+        const left = stripped ? answer.unseen.filter((tag) => NEARLY.test(tag)) : [];
+        const garments = answer.unseen.filter((tag) => left.includes(tag) || CLOTHING.test(tag) || KINDS.some((kind) => kind.test(tag)));
         // "Suit", when the story never said so, is a guess, and what the lorebook gives him beats it.
         const book = ((castMember(name) || {}).set || {}).clothes || [];
-        const dressed = book.length ? garments.filter((tag) => new RegExp(`\\b${asPattern(plainWords(tag).split(' ').pop().replace(/s$/, ''))}`, 'i').test(plainWords(storyNow()))) : garments;
+        const dressed = book.length ? garments.filter((tag) => left.includes(tag) || new RegExp(`\\b${asPattern(plainWords(tag).split(' ').pop().replace(/s$/, ''))}`, 'i').test(plainWords(storyNow()))) : garments;
         const doing = answer.unseen.filter((tag) => !garments.includes(tag) && !GAZE.test(tag) && !isFace(tag)).slice(0, 4);
-        const person = polish(applySet(applyOutfit({ name, tags: doing }, dressed.length ? [{ name, from: 'story', tags: dressed }] : [], answer.states)));
+        const person = polish(applySet(applyOutfit({ name, tags: doing }, dressed.length ? [{ name, from: 'story', tags: [...new Set(dressed.map((tag) => (tag === 'trunks' ? 'boxers' : tag === 'bare chest' ? 'topless male' : list.exact(tag) || tag)))] }] : [], answer.states)));
         return { ...person, shadow: true, tags: [...person.tags.filter((tag) => !FACIAL.test(tag) || CHIN.test(tag)), 'facing away', 'head out of frame'] };
       };
       draft = {
