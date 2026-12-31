@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.45
+// @version      0.7.46
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.45';
+  const VERSION = '0.7.46';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -425,7 +425,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   // "Outfit: Ann = story: red coat; Bea = everyday: blue dress" is two people on one line.
   const onePerLine = (text) => text.replace(/^[ \t]*(Outfit|State|Mood):.*$/gim, (line, label) => line.replace(/;\s*(?=[^;:=\n]+=)/g, `\n${label}: `));
   const parseAnswer = (answer) => {
-    const reply = pairs(answer).replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#`]/g, '').split('<|')[0];
+    const reply = pairs(answer).replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#`]/g, '').split('<|')[0].replace(/^[ \t]*[A-Z][a-z]+:[ \t]*NAME\b.*$/gm, ''); // the form itself, copied out
     const nowAt = reply.search(/^[ \t]*Now:/im);
     const whole = reply.slice(Math.max(0, nowAt)).replace(/^\s*Now:/i, '');
     const spot = nowAt > 0 ? reply.slice(0, nowAt).replace(/^\s*Place:/i, '').split('=').map((part) => part.trim()) : [];
@@ -1449,10 +1449,13 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     GM_setValue(pastKey(), now > 0 ? past.slice(now) : []);
     wentBack = '\nYou went back in the story, so their clothes went back too.';
   };
+  // What they had on before the nightwear or swimwear, for when they just get dressed again.
+  const dayKey = () => `outfitDay:${storyKey()}`;
+  const FOR_A_WHILE = /\b(?:pajamas|nightgown|swimsuit|bikini|bathrobe|towel)$/;
   let draftedLength = 0; // anything after this wasn't in the draft, so it can still change what they wear
   const rememberOutfits = () => {
     if (!draft) return;
-    const saved = load(outfitKey(), {});
+    const { NAME: copied, ...saved } = load(outfitKey(), {}); // NAME was a line of the form, saved by older versions
     const before = { ...saved };
     undoFrom = GM_getValue(outfitFromKey(), {});
     for (const name of Object.keys(saved)) if (anotherStory(name, saved[name])) delete saved[name];
@@ -1464,6 +1467,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       if (!clothes.length) continue; // an outfit is only forgotten when another one replaces it
       if (clothes.length === everyday.length && clothes.every((tag) => everyday.includes(tag))) delete saved[name];
       else saved[name] = clothes;
+      const was = before[name] || [];
+      if (clothes.some((tag) => FOR_A_WHILE.test(tag)) && was.length && !was.some((tag) => FOR_A_WHILE.test(tag))) store(dayKey(), { ...load(dayKey(), {}), [name]: was });
       noteOutfitAt(name, draftedLength);
       noteOutfitFrom(name, storyNow().slice(0, draftedLength));
     }
@@ -1489,7 +1494,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     if (before.length && before[0].summary === now.summary && before[0].did.join() === now.did.join()) return; // the same draft sent again
     GM_setValue(shownKey(), [now, ...before].slice(0, 4));
   };
-  const NAMES_CLOTHES = /\b(?:coat|jacket|blazer|cardigan|sweater|jumper|hood(?:ie)?|turtleneck|shirt|blouse|vest|suit|tuxedo|(?:mini|sun)?dress|gown|robe|kimono|skirt|pants|trousers|jeans|shorts|uniform|cloak|cape|gloves?|boots?|shoes?|heels|hat|scarf|holster|swimsuit|bikini|pyjamas|pajamas)s?\b/i;
+  const NAMES_CLOTHES = /\b(?:(?:rain|over)?coat|jacket|blazer|cardigan|sweater|jumper|hood(?:ie)?|turtleneck|shirt|blouse|vest|suit|tuxedo|(?:mini|sun)?dress|gown|robe|nightgown|jumpsuit|kimono|skirt|pants|trousers|jeans|shorts|uniform|cloak|cape|gloves?|boots?|shoes?|heels|hat|scarf|holster|swimsuit|bikini|pyjamas|pajamas)s?\b/i;
   const newMoment = () => {
     const shown = shownBefore();
     if (!shown.length) return [];
@@ -1720,7 +1725,7 @@ This one must look clearly different from all of them at a glance, so settle tha
       const name = outfitName(group.name);
       const old = wornBy(group);
       const typed = splitTags(wearBox.value).map((tag) => loadTagList().exact(tag) || tag);
-      const saved = load(outfitKey(), {});
+      const { NAME: copied, ...saved } = load(outfitKey(), {}); // NAME was a line of the form, saved by older versions
       const before = { ...saved };
       undoFrom = GM_getValue(outfitFromKey(), {});
       if (typed.length) saved[name] = typed; else delete saved[name];
@@ -1957,7 +1962,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const clearDraft = () => { draft = null; draftRun += 1; draftButton.disabled = false; showDraft(); };
 
   // Clothes get a plainer colour as their nearest tag, such as blue coat for navy wool coat.
-  const GARMENT = /\b(?:coat|jacket|blazer|cardigan|sweater|jumper|pullover|hoodie|turtleneck|(?:t-|dress |polo )?shirt|blouse|top|vest|waistcoat|suit|tuxedo|(?:mini|sun)?dress|gown|robe|kimono|skirt|pants|trousers|slacks|chinos|jeans|shorts|uniform|scrubs|armou?r|cloak|cape|tunic|apron|overalls|pyjamas|pajamas)s?$/;
+  const GARMENT = /\b(?:(?:rain|over)?coat|jacket|blazer|cardigan|sweater|jumper|pullover|hoodie|turtleneck|(?:t-|dress |polo )?shirt|blouse|top|vest|waistcoat|suit|tuxedo|(?:mini|sun)?dress|gown|robe|nightgown|jumpsuit|kimono|skirt|pants|trousers|slacks|chinos|jeans|shorts|uniform|scrubs|armou?r|cloak|cape|tunic|apron|overalls|pyjamas|pajamas)s?$/;
   const COLOURS = [
     [/\b(?:navy|dark blue|navy blue)\b/, 'blue'], [/\b(?:charcoal|slate|gray)\b/, 'grey'], [/\b(?:cream|ivory|off-white)\b/, 'white'],
     [/\b(?:burgundy|maroon|crimson)\b/, 'red'], [/\b(?:olive|emerald)\b/, 'green'], [/\b(?:camel|tan|khaki)\b/, 'brown'],
@@ -2293,7 +2298,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const whoWears = (text, drawn) => {
     const me = (meBox.value.trim() || 'Player').toLowerCase();
     const turn = `(${me}'s turn)`;
-    const lower = text.toLowerCase().replace(/’/g, '\'');
+    const lower = asTags(text.toLowerCase().replace(/’/g, '\''));
     const mine = new Set();
     const hers = new Set();
     if (!lower.includes(turn)) return { mine, hers };
@@ -2312,7 +2317,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
           else if (/^(?:he|his|he's)$/.test(word)) owner = myTurn ? null : mine;
           else if (bare === first) owner = mine;
           else if (names.includes(bare)) owner = hers;
-          const kind = !(word === 'tie' && /^(?:i|to|you|she|he|and i)$/.test(before)) && KINDS.find((item) => item.test(word));
+          const kind = before !== 'no' && !(word === 'tie' && /^(?:i|to|you|she|he|and i)$/.test(before)) && KINDS.find((item) => item.test(word));
           if (kind && owner) owner.add(kind);
           before = word;
         }
@@ -2485,7 +2490,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const COLOURED = /^(?:[a-z-]+ )+(hair|eyes)$/;
   const HUE = /\b(?:black|white|gr[ae]y|silver|blue|aqua|red|orange|pink|purple|green|brown|blonde|yellow|ginger|auburn|chestnut|hazel)\b/;
   // The story's own mentions of clothes, oldest first, so one from far back isn't missed.
-  const WORN = /\b(?:(?<=\b(?:my|his|her|your|the|a|and|black|red|blue|silk|loose) )(?:bow ?)?tie|necktie|waistcoat|(?:mini|sun)?dress|dressed|gown|suit|tuxedo|dinner jacket|coat|jacket|cardigan|sweater|jumper|hoodie|shirt|blouse|skirt|trousers|pants|jeans|shorts|uniform|pyjamas|pajamas|nightgown|nightie|dressing gown|bathrobe|robe|towel|swimsuit|bikini|tights|stockings|heels?|boots?|shoes?|barefoot|sleeves?|hem|zip|buttons?|unbutton\w*|unzip\w*|undone|undid|untuck\w*|loosen\w*|torn|tore|ripp(?:ed|ing)|rips|soaked|stained|muddy|hiked|rucked|bunched|rumpled|ridden up|rid(?:es|ing) up|rolled up|(?:around|above) (?:my|her|his|the) (?:waist|hips|knees|ankles)|gloves|scarf|hat|wearing|changed (?:into|out)|(?:puts?|putting|pull(?:s|ed|ing)?|slip(?:s|ped|ping)?|shrug(?:s|ged|ging)?|takes?|took|taking|kick(?:s|ed|ing)?|peel(?:s|ed|ing)?|step(?:s|ped|ping)?) (?:on|off|down|out of))\b/gi;
+  const WORN = /\b(?:(?<=\b(?:my|his|her|your|the|a|and|black|red|blue|silk|loose) )(?:bow ?)?tie|necktie|waistcoat|(?:mini|sun)?dress|dressed|gown|suit|tuxedo|dinner jacket|(?:rain|over)?coat|jacket|cardigan|sweater|jumper|hoodie|shirt|blouse|skirt|trousers|pants|jeans|shorts|uniform|pyjamas|pajamas|nightgown|nightie|night-?dress|swimming costume|undress(?:es|ed|ing)?|dressing gown|bathrobe|robe|towel|swimsuit|bikini|tights|stockings|heels?|boots?|shoes?|barefoot|sleeves?|hem|zip|buttons?|unbutton\w*|unzip\w*|undone|undid|untuck\w*|loosen\w*|torn|tore|ripp(?:ed|ing)|rips|soaked|stained|muddy|hiked|rucked|bunched|rumpled|ridden up|rid(?:es|ing) up|rolled up|(?:around|above) (?:my|her|his|the) (?:waist|hips|knees|ankles)|gloves|scarf|hat|wearing|changed (?:into|out)|(?:puts?|putting|pull(?:s|ed|ing)?|slip(?:s|ped|ping)?|shrug(?:s|ged|ging)?|takes?|took|taking|kick(?:s|ed|ing)?|peel(?:s|ed|ing)?|step(?:s|ped|ping)?) (?:on|off|down|out of))\b/gi;
   // Each snippet says whose turn it came from, or "my tie" could be anyone's.
   const clothesMentions = (text) => {
     const turn = `(${meBox.value.trim() || 'Player'}'s turn)`;
@@ -2504,14 +2509,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return found.slice(-30);
   };
   // Garment words anywhere in a phrase, such as dress with open back.
-  const CLOTHING = /\b(?:coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|tuxedo|(?:mini|sun)?dress|gown|robe|kimono|skirt|pants|trousers|jeans|shorts|uniform|armou?r|cloak|cape|tunic|overalls|pyjamas|pajamas|nightgown|swimsuit|bikini|leotard|sportswear)s?\b/;
+  const CLOTHING = /\b(?:(?:rain|over)?coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|tuxedo|(?:mini|sun)?dress|gown|robe|nightgown|jumpsuit|kimono|skirt|pants|trousers|jeans|shorts|uniform|armou?r|cloak|cape|tunic|overalls|pyjamas|pajamas|nightgown|swimsuit|bikini|leotard|sportswear)s?\b/;
   // The Outfit line decides the clothes. Without this, everyday clothes from the
   // lorebook end up on someone who's dressed for a ball.
-  const KINDS = ['coat', 'jacket|blazer', 'cardigan|sweater|jumper|pullover|hoodie|turtleneck', 'shirt|blouse|top', 'dress|gown|minidress|sundress', 'skirt|miniskirt',
-    'pants|trousers|slacks|chinos|jeans|shorts', 'heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers', 'gloves?', 'scarf', 'hat|cap|beret', 'tie|necktie|bow ?tie', 'vest|waistcoat', 'tights|pantyhose|stockings|thighhighs', 'socks?', 'robe|bathrobe']
+  const KINDS = ['(?:rain|over)?coat', 'jacket|blazer', 'cardigan|sweater|jumper|pullover|hoodie|turtleneck', 'shirt|blouse|top', 'dress|gown|minidress|sundress', 'skirt|miniskirt',
+    'pants|trousers|slacks|chinos|jeans|shorts', 'heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers|pumps|slippers', 'gloves?', 'scarf', 'hat|cap|beret|beanie|fedora', 'tie|necktie|bow ?tie', 'vest|waistcoat', 'tights|pantyhose|stockings|thighhighs', 'socks?', 'robe|bathrobe', 'pajamas|nightgown', 'swimsuit|bikini|wetsuit', 'suit|tuxedo', 'leotard|jumpsuit|overalls|kimono|sportswear|scrubs|uniform']
     .map((words) => new RegExp(`\\b(?:${words})$`));
   const kindOf = (tag) => KINDS.find((kind) => kind.test(tag)) || { test: (other) => other === tag };
-  const COVERS = /\b(?:coat|cardigan|sweater|jumper|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|swimsuit|sportswear|jacket|towel|blanket|sheet)s?$/;
+  const COVERS = /\b(?:(?:rain|over)?coat|cardigan|sweater|jumper|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|robe|bathrobe|nightgown|jumpsuit|suit|tuxedo|uniform|kimono|pyjamas|pajamas|swimsuit|sportswear|jacket|towel|blanket|sheet)s?$/;
   // Outer layers and scuffs only, for anyone who isn't clearly grown up.
   const MILD = /\b(?:coat|jacket|scarf|hat|gloves?|sleeves?|shoes?|boots?|footwear|socks?|barefoot|dirty|muddy|stained|rumpled|wrinkled)\b/;
   // The image model knows tags, not descriptions. "Ribbed red polo-neck dress" means nothing to it, while
@@ -2520,9 +2525,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const SAME_AS = [
     [/\b(?:polo|roll|turtle)[ -]?neck(?:ed)?\b(?! shirt)/g, 'turtleneck'], [/\b(?:jumper|pullover)\b/g, 'sweater'], [/\b(?:trousers|slacks|chinos)\b/g, 'pants'],
     [/\btrainers\b/g, 'sneakers'], [/\btights\b/g, 'pantyhose'], [/\bwaistcoat\b/g, 'vest'], [/\bdressing gown\b/g, 'bathrobe'], [/(?<!cable[ -])\bknit(?:ted)?\b(?! (?:hat|cap))/g, 'ribbed'], [/\barmou?r\b/g, 'armor'], [/\bdungarees\b/g, 'overalls'],
+    [/\b(?:pyjamas?|pajama|jim-?jams|pjs)\b/g, 'pajamas'], [/\b(?:nightie|night-?dress|night-?shirt)\b/g, 'nightgown'], [/\b(?:swimming costume|bathing (?:suit|costume)|swimming cozzie)\b/g, 'swimsuit'], [/\btracksuit\b/g, 'track suit'], [/\bboiler ?suit\b/g, 'jumpsuit'],
+    [/\bplimsolls\b/g, 'sneakers'], [/\b(?:wellies|wellington boots|wellingtons)\b/g, 'rubber boots'], [/\bcourt shoes\b/g, 'pumps'], [/\b(?:mackintosh|cagoule|anorak)\b/g, 'raincoat'], [/\b(?:bobble|woolly) hat\b/g, 'beanie'], [/\btrilby\b/g, 'fedora'], [/\bcard(?:ie|y)\b/g, 'cardigan'], [/\bhousecoat\b/g, 'bathrobe'], [/\bknickers\b/g, 'panties'],
     [/\bfloor-length\b/g, 'long'], [/\b(?:strapped|strappy) dress\b/g, 'spaghetti strap dress'], [/\bspectacles\b/g, 'glasses'],
   ];
-  const HEAD = /(?:coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|dress|gown|robe|kimono|skirt|pants|jeans|shorts|uniform|armor|overalls|swimsuit|bikini|boots|shoes|heels|sandals|sneakers|gloves|scarf|hat|cap|necktie|bowtie|belt|cloak|cape|pantyhose|thighhighs|socks|earrings|necklace)$/;
+  const HEAD = /(?:(?:rain|over)?coat|jacket|blazer|cardigan|sweater|hoodie|turtleneck|shirt|blouse|top|vest|suit|pajamas|dress|gown|robe|nightgown|jumpsuit|kimono|skirt|pants|jeans|shorts|uniform|armor|overalls|swimsuit|bikini|boots|shoes|heels|sandals|sneakers|gloves|scarf|hat|cap|necktie|bowtie|belt|cloak|cape|pantyhose|thighhighs|socks|earrings|necklace)$/;
   const PASSING = /^(?:wet|dirty|muddy|stained|bloody|bloodstained|torn|ripped|open|unbuttoned|unzipped|wrinkled|rumpled|old|new|own|other|same|adjusting|holding|lifted|removed|undone)$/;
   const plainWords = (tag) => COLOURS.reduce((text, [from, to]) => text.replace(from, to), SAME_AS.reduce((text, [from, to]) => text.replace(from, to), tag.toLowerCase()));
   const EXTRAS = 'footwear|boots|shoes|heels|gloves|scarf|hat|socks|pantyhose|thighhighs';
@@ -2585,7 +2592,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     [[/^(?:miniskirt|short skirt)$/, 'miniskirt'], [/^long skirt$/, 'long skirt']],
     [[/^gold earrings$/, 'gold earrings'], [/^silver earrings$/, 'silver earrings']],
   ];
-  const OVER = /\b(?:coat|jacket|blazer|cardigan|hoodie|robe|cloak|cape|shawl)$/;
+  const OVER = /\b(?:(?:rain|over)?coat|jacket|blazer|cardigan|hoodie|robe|cloak|cape|shawl)$/;
   const oppositesOf = (tags) => OPPOSITES.flatMap((row, i) => {
     const has = row.filter(([test]) => tags.some((tag) => test.test(tag)));
     if (has.length !== 1 || (i < 2 && tags.some((tag) => OVER.test(tag)))) return []; // under a coat, the cut isn't seen
@@ -2594,7 +2601,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // The first few words count for most, so the cut of the main garment goes straight after it, along with what that
   // cut leaves on show. Said last, NovelAI reads "red dress, ribbed dress" and draws the usual one.
   const ON_SHOW = [[/^(?:sleeveless|strapless)\b/, ['bare shoulders', 'bare arms']], [/^off[ -]shoulder\b/, ['bare shoulders']], [/^(?:backless|back cutout)\b/, ['bare back']], [/^crop top$|^cropped\b/, ['midriff']]];
-  const SLEEVED = /\b(?:coat|jacket|blazer|cardigan|hoodie|robe)$/;
+  const SLEEVED = /\b(?:(?:rain|over)?coat|jacket|blazer|cardigan|hoodie|robe)$/;
   const CUT_OFF = /^(?:sleeveless|strapless|halter|off[ -]shoulder)\b|^bare (?:shoulders|arms)$|^short sleeves$/;
   const HEAD_COVER = /^hood up$|\b(?:headscarf|hijab|helmet|balaclava)$/;
   const headCovered = (person) => !person.shadow && person.tags.some((tag) => HEAD_COVER.test(tag) && !/^(?:unworn|holding|carrying)\b/.test(tag));
@@ -2669,8 +2676,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return tags;
   };
   // ---- A saved outfit stays on until the story changes it ----
-  const BODY = /\b(?:cardigan|sweater|jumper|pullover|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|(?:mini)?skirt|pants|trousers|slacks|chinos|jeans|shorts|robe|bathrobe|suit|tuxedo|uniform|kimono|pyjamas|pajamas|nightgown|swimsuit|bikini|sportswear|towel)s?$/;
-  const OUTER = /\b(?:coat|jacket|blazer|scarf|hat|gloves?)$/;
+  const BODY = /\b(?:cardigan|sweater|jumper|pullover|hoodie|turtleneck|shirt|t-shirt|blouse|top|(?:mini|sun)?dress|gown|(?:mini)?skirt|pants|trousers|slacks|chinos|jeans|shorts|robe|bathrobe|nightgown|jumpsuit|suit|tuxedo|uniform|kimono|pyjamas|pajamas|nightgown|swimsuit|bikini|sportswear|towel)s?$/;
+  const OUTER = /\b(?:(?:rain|over)?coat|jacket|blazer|scarf|hat|gloves?)$/;
   const NEW_CLOTHES = /\b(?:g[eo]t(?:s|ting)? (?:changed|dressed)|chang(?:e|es|ed|ing) (?:into|out of|(?:my|her|his) clothes)|(?:put|pull|slip|throw)\w* (?:on|into) (?:[\w'’]+ ){0,3}?clothes)\b/i;
   // Wanting to get changed, or not having done it yet, isn't getting changed.
   const NOT_YET = /\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|must|(?:have|has|had|ought|going|about|time|like|love|rather|waiting|longing) to|['’]d (?:like|love|rather)|['’]ll|before|until|if|once|when|not|never|without|instead of|n['’]t)\b/i;
@@ -2687,6 +2694,19 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return (/ on$/i.test(found) && found.split(' ').length > 2 ? found : after.slice(0, 70)).toLowerCase();
   };
   let outfitNote = ''; // why a saved outfit was dropped, for the notes
+  // Worn instead of an outfit, not on top of one. Putting any of these on means the rest came off.
+  const ONE_PIECE = 'pajamas|nightgown|swimsuit|bikini|wetsuit|leotard|jumpsuit|overalls|kimono|sportswear|scrubs|uniform|suit|tuxedo';
+  // The story's British words, as the ones the clothes lists know. Everything else stays as written.
+  const asTags = (text) => SAME_AS.reduce((out, [from, to]) => out.replace(new RegExp(from.source, 'gi'), to), text);
+  // "I watched him put his coat on" is him putting it on.
+  const someoneElse = (sentence, name, kind) => {
+    // Only whoever is doing it: "took it from him and pulled it on" is still her.
+    const front = sentence.slice(0, Math.max(0, sentence.search(PUT_ON))).replace(/\b(?:from|to|at|with|of|by|for|past|behind|near|beside|against|and) (?:him|[A-Z][a-z]+)\b/g, '').replace(/\bhim\b(?!\s*$)/g, '');
+    const names = cast.map((person) => person.name.split(' ')[0]).filter((first) => first.length > 2 && !/^the$/i.test(first)).map(asPattern);
+    const who = (front.match(new RegExp(`\\b(?:[Ii]|[Ss]?[Hh]e|him${names.length ? `|${names.join('|')}` : ''})\\b`, 'g')) || []).pop();
+    if (!who || who === 'I' || who === name.split(' ')[0]) return false;
+    return /^(?:he|him)$/i.test(who) ? kind === 'girl' : /^she$/i.test(who) ? kind === 'boy' : who !== 'i';
+  };
   const changesIn = (text, name) => {
     const mine = isMe(name);
     const kind = ((castMember(name) || {}).set || {}).kind;
@@ -2696,16 +2716,19 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     let ago = 0; // the clothes mentioned last, for "I took the hoodie and pulled it on"
     for (const line of text.split('\n')) {
       const his = /^\s*~/.test(line);
-      for (const sentence of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/[.!?]+/)) {
+      for (const words of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/[.!?]+/)) {
+        const sentence = asTags(words);
         const spoken = sentence.toLowerCase().match(/[a-z-]+/g) || [];
         const clothes = spoken.filter((word) => KINDS.some((kind) => kind.test(word)));
         const earlier = named;
         ago += 1;
         if (clothes.length) { named = clothes; ago = 0; } else if (ago > 2) named = [];
         if (!theirs.test(sentence) && (his !== mine || !/\b(?:i|my)\b/i.test(sentence))) continue;
-        if (happens(sentence, NEW_CLOTHES)) { found.all = true; found.why = sentence.trim(); }
-        if (happens(sentence, PUT_ON) && !/\bback on\b/i.test(sentence)) {
+        if (happens(sentence, NEW_CLOTHES)) { found.all = true; found.instead = ''; found.why = sentence.trim(); }
+        if (happens(sentence, PUT_ON) && !/\bback on\b/i.test(sentence) && !someoneElse(sentence, name, kind)) {
           const on = putOn(sentence).replace(/\bover (?:my|her|his|the) .*$/, '');
+          const instead = on.match(new RegExp(`\\b(?:${ONE_PIECE})\\b(?!['’]|[ -](?:jacket|coat|top|bottoms|trousers|pants|shirt|skirt|hat|cap|tie|bag|case))`));
+          if (instead) { found.all = true; found.instead = instead[0]; found.why = sentence.trim(); }
           const garments = (words) => words.match(/[a-z-]+/g)?.filter((word) => KINDS.some((kind) => kind.test(word))) || [];
           const itself = garments(on);
           const before = garments(sentence.toLowerCase().slice(0, sentence.search(PUT_ON)));
@@ -2748,7 +2771,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const at = load(outfitAtKey(), {})[name];
     const from = load(outfitFromKey(), {})[name];
     const changes = changesIn(since(from, story, !from && at <= story.length ? story.slice(at) : story.slice(-RECENT_CHARS)), name);
-    if (changes.all) { outfitNote += `\n${name}'s saved outfit came off, because the story says: ${changes.why.slice(0, 160)}`; return outfit; }
+    if (changes.all) { outfitNote += `\n${name}'s saved outfit came off, because the story says: ${changes.why.slice(0, 160)}`;
+      const worn = changes.instead && !(outfit && outfit.tags.some((tag) => new RegExp(`\\b(?:${ONE_PIECE})$`).test(tag)));
+      const day = load(dayKey(), {})[name];
+      if (!changes.instead && day && saved.some((tag) => FOR_A_WHILE.test(tag)) && !(outfit && outfit.from !== 'everyday' && !outfit.tags.some((tag) => FOR_A_WHILE.test(tag)))) return { name: person.name, from: 'kept', tags: day };
+      return worn ? { name: person.name, from: 'story', tags: [loadTagList().exact(changes.instead) || changes.instead] } : outfit;
+    }
     const drafted = !outfit ? [] : outfit.from === 'everyday' && everyday.length ? [...everyday] : [...outfit.tags];
     // The story says it goes on, and the draft forgot it.
     for (const noun of changes.nouns) {
@@ -2768,6 +2796,21 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const added = fresh.filter((tag) => changes.kinds.has(kindOf(tag)) || !saved.some((own) => kindOf(tag).test(own)));
     const held = saved.filter((tag) => !CHANGED.test(tag) && !(newBody && BODY.test(tag)) && !added.some((item) => kindOf(item).test(tag)));
     return { name: person.name, from: 'kept', tags: [...held, ...added] };
+  };
+  // Nightwear and swimwear the story gives no color would come out different every time. The story's color comes first,
+  // then the one their lorebook clothes are in. It's saved with the outfit, so it stays.
+  const inColour = (outfit, person) => {
+    if (!outfit || outfit.from === 'everyday') return outfit;
+    const list = loadTagList();
+    const { clothes = [] } = (castMember(person.name) || {}).set || {};
+    const usual = clothes.filter((tag) => BODY.test(tag)).map((tag) => tag.split(' ')[0]).find((word) => COLOUR_WORD.test(word));
+    const mine = isMe(person.name);
+    const told = plainWords(storyNow().split('\n').filter((line) => /^\s*~/.test(line) === mine).join('\n'));
+    return { ...outfit, tags: outfit.tags.map((tag) => {
+      if (!/^(?:pajamas|nightgown|swimsuit|bikini|bathrobe)$/.test(tag)) return tag;
+      const said = [...told.matchAll(new RegExp(`\\b(black|white|grey|blue|red|green|brown|yellow|pink|purple|orange) (?:[a-z-]+ )?${tag}\\b`, 'g'))].pop();
+      return list.exact(`${said ? said[1] : usual} ${tag}`) || tag;
+    }) };
   };
   // "Dirty brown dungarees" is no tag, but "dirty clothes" is.
   const scuffed = (state) => {
@@ -2791,7 +2834,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const altered = [...new Set(changedNow.filter((item) => item.on).map((item) => item.tag))];
     const loose = changedNow.filter((item) => !item.on).map((item) => item.tag);
     const said = sameName(outfits, person.name);
-    const outfit = keepOutfit(person, (said && { ...said, tags: wholeOutfit(fromStory(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday);
+    const outfit = inColour(keepOutfit(person, (said && { ...said, tags: wholeOutfit(fromStory(said.tags, person.name), person.name) }) || (items.length && { from: 'everyday', tags: person.tags.filter((tag) => CLOTHING.test(tag)) }), everyday), person);
     if (!outfit) return person;
     // The usual clothes go in only when nothing else is said, and only what's still on.
     const usual = outfit.from === 'everyday' && everyday.length ? everyday : outfit.tags;
@@ -2826,13 +2869,16 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const GLASSES = '(?:(?:my|her|his|the) )?(?:[\\w-]+ )?(?:glasses|spectacles)';
   const EYES_OFF = new RegExp(`\\b(?:t[ao]ok|tak(?:e|es|ing)|pull\\w*|slip\\w*|slid\\w*|whip\\w*) (?:off )${GLASSES}\\b(?! of)|\\b(?:t[ao]ok|tak(?:e|es|ing)|pull\\w*|slip\\w*|slid\\w*|whip\\w*) ${GLASSES} off\\b|\\bremov\\w+ ${GLASSES}\\b(?! of)|\\b(?:set|put|laid|fold\\w*) (?:my|her|his) (?:glasses|spectacles) (?:down|away|on the|in)\\b`, 'i');
   const EYES_ON = new RegExp(`\\b(?:put\\w*|slip\\w*|slid\\w*|push\\w*|settl\\w*) (?:(?:back )?on )?${GLASSES}(?: (?:back )?(?:on|up)\\b)?|\\b(?:through|behind|over(?: the (?:top|rims?) of)?) (?:my|her|his) (?:glasses|spectacles)\\b`, 'i');
+  // Nobody sleeps in glasses and hoops. In bed they're off without being told, until they're up again.
+  const TO_BED = /\b(?:g[eo]t(?:s|ting)?|climb\w*|crawl\w*|slip\w*|slid\w*) (?:back )?(?:into|in) (?:my |her |his |the )?bed\b|\bwent to sleep\b|\bpull\w* the (?:\w+ )?(?:quilt|duvet|covers|blankets?|bedclothes) (?:up|over|around|round|to)\b/i;
+  const OUT_OF_BED = /\b(?:w[ao]ke|woken|wak(?:es|ing)|awoke|out of bed|g[eo]t(?:s|ting)? (?:up|dressed)|threw (?:off|back) the)\b/i;
   const lookKey = () => `looksNow:${storyKey()}`; // holds snippets of story, so in Violentmonkey's storage only
   // Whose hair a sentence is about: in a reply, I is the one drawn, unless nobody there says I.
   const looksNow = (person) => {
     const story = storyNow();
     const name = outfitName(person.name);
     const { looks = [], kind } = (castMember(name) || {}).set || {};
-    const now = { hair: null, eyes: '', hairBack: 0, eyesBack: 0 };
+    const now = { hair: null, eyes: '', bed: '', hairBack: 0, eyesBack: 0, bedBack: 0 };
     if (!looks.length || isMe(name)) return now;
     const lines = story.split('\n').map((line) => ({ size: line.length, his: /^\s*~/.test(line), text: line.replace(/^\s*~/, '').replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ') }));
     const roleplay = lines.some((line) => line.his);
@@ -2847,14 +2893,17 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       let about = false; // hair was mentioned just before, so "it" can be her hair
       for (const said of text.split(/(?<=[.!?;])\s+/)) {
         const fresh = said.match(NEW_SCENE);
-        if (fresh && !/minute|meanwhile|^\W*later/i.test(fresh[0])) { now.hair = null; now.eyes = now.eyes && 'on'; started = true; }
+        if (fresh && !/minute|meanwhile|^\W*later/i.test(fresh[0])) { now.hair = null; now.eyes = now.eyes && 'on'; now.bed = ''; started = true; }
         const hers = called.test(said) || (!his && narrates ? alone && /\b(?:I|my)\b/i.test(said) : alone && she.test(said) && !/\b(?:a|an|the) (?:\w+ )?(?:woman|girl|man|boy|waitress|waiter|stranger|guard|nurse)\b/i.test(said));
         const hair = HAIR.test(said);
         if (hers) {
           if (hair || (about && /\bit\b/i.test(said))) { const done = hairIn(said, looks); if (done) { now.hair = done; now.hairBack = left; } about = true; }
           const [off, on] = [said.search(EYES_OFF), said.search(EYES_ON)];
           if (off >= 0 && off >= on && !NOT_YET.test(said.slice(Math.max(0, off - 40), off))) { now.eyes = 'off'; now.eyesBack = left; }
-          else if (on >= 0 && !NOT_YET.test(said.slice(Math.max(0, on - 40), on))) { now.eyes = 'on'; now.eyesBack = left; }
+          else if (on >= 0 && !NOT_YET.test(said.slice(Math.max(0, on - 40), on))) { now.eyes = 'on'; now.eyesBack = left; if (now.bed) now.bed = 'reading'; }
+          const [down, up] = [said.search(TO_BED), said.search(OUT_OF_BED)];
+          const does = (at) => at >= 0 && !NOT_YET.test(said.slice(Math.max(0, at - 40), at));
+          if (does(down) && down > up) { now.bed = 'asleep'; now.bedBack = left; } else if (does(up)) { now.bed = 'up'; now.bedBack = left; }
         } else about = hair && about;
       }
     }
@@ -2865,6 +2914,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const still = (back) => !undid || back > undid;
       if (!now.hair && saved.hair && still(saved.hairBack)) { now.hair = saved.hair; now.hairBack = 1e9; now.slid = true; }
       if (!now.eyes && saved.eyes && still(saved.eyesBack)) { now.eyes = saved.eyes; now.eyesBack = 1e9; now.slid = true; }
+      if (!now.bed && saved.bed && still(saved.bedBack || 0)) { now.bed = saved.bed; now.bedBack = 1e9; now.slid = true; }
     }
     if (story.length > 400) GM_setValue(lookKey(), { ...(GM_getValue(lookKey(), {}) || {}), [name]: { ...now, from: signs(story), tail: tails(story), size: story.length } });
     return now;
@@ -2873,9 +2923,11 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const LOOSE_HAIR = /^(?:(?:very |absurdly )?long|big|flowing|messy) hair$/;
   const looksChange = (person) => {
     const { looks = [] } = (castMember(person.name) || {}).set || {};
-    const { hair, eyes } = looksNow(person);
+    const { hair, eyes: told, bed } = looksNow(person);
+    const eyes = bed === 'asleep' ? 'off' : told;
+    const inBed = bed === 'asleep' || bed === 'reading';
     const up = !!hair && hair.includes('hair up') && !hair.some((tag) => looks.includes(tag));
-    const gone = looks.filter((tag) => (up && LOOSE_HAIR.test(tag)) || (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)));
+    const gone = looks.filter((tag) => (up && LOOSE_HAIR.test(tag)) || (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)) || (inBed && /\b(?:earrings?|necklace)$/.test(tag)));
     return { gone, add: hair ? hair.filter((tag) => !looks.includes(tag)) : [], hair, eyes, wears: looks.some((tag) => EYEWEAR.test(tag)) };
   };
   const rightNow = (person) => {
@@ -3131,7 +3183,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       for (const set of answer.states) set.items = set.items.filter(([garment, state]) => {
         if (state !== 'off') return true;
         const known = EYEWEAR.test(garment) && castMember(set.name);
-        if (known && looksNow(known).eyes === 'off') return true;
+        if (known && looksChange(known).eyes === 'off') return true;
         const thing = asPattern(garment.split(' ').pop());
         const last = narrated.filter((line) => new RegExp(`\\b${thing}\\b`, 'i').test(line)).pop() || '';
         if (!new RegExp(`\\b(?:put|pull|slip|push|slid)\\w* (?:[\\w'’]+ ){0,4}?${thing} (?:\\w+ )?(?:back )?on\\b(?! (?:it|them|top|the|an?|one|this|that|his|her|my|our|their)\\b)|\\b(?:put|pull|slip)\\w* (?:back )?on (?:[\\w'’]+ ){0,4}?${thing}\\b`, 'i').test(last) && !known) return true;
@@ -3717,7 +3769,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     sureAt = 0;
     resetButton.textContent = RESET;
-    for (const key of [outfitKey(), outfitAtKey()]) store(key, {});
+    for (const key of [outfitKey(), outfitAtKey(), dayKey()]) store(key, {});
     GM_setValue(outfitFromKey(), {});
     GM_setValue(lookKey(), {});
     GM_setValue(placeKey(), null);
