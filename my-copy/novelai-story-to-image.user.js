@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.44
+// @version      0.7.45
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.44';
+  const VERSION = '0.7.45';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1541,7 +1541,13 @@ This one must look clearly different from all of them at a glance, so settle tha
   const ALWAYS = /\b(?:hair|adult)\b/;
   // How far down the body a shot reaches, by the tightest distance it names.
   const reach = (shot) => [/close-?up/, /portrait|head and shoulders/, /upper body/, /cowboy shot/].findIndex((test) => test.test(shot));
-  const placeOf = (tag) => {
+  // Boots that come up the leg are seen well before the feet are, and sooner still on somebody sitting down.
+  const upTheLeg = (person) => person.tags.some((tag) => /^(?!.*\bstrap)(?:.* )?(?:thigh[- ]?(?:high )?boots|thigh-?highs|over-?knee \w+|stockings|pantyhose|tights)$/.test(tag)
+    || (/\b(?:knee boots|knee-?highs|kneehighs)$/.test(tag) && person.tags.some((pose) => /^(?:sitting|kneeling|squatting|crouching|lying|seiza|wariza)\b/.test(pose))));
+  const LEGWEAR = /\b(?:boots|footwear|thigh-?highs|over-?knee \w+|stockings|pantyhose|tights|knee-?highs|kneehighs)$/;
+  const onTheLeg = (tag) => LEGWEAR.test(tag) && draft.people.some((person) => person.tags.includes(tag) && upTheLeg(person));
+  const placeOf = (tag) => Math.min(roughPlace(tag), onTheLeg(tag) ? 3 : 9);
+  const roughPlace = (tag) => {
     const places = draft.places || {};
     if (tag in places) return places[tag];
     const near = Object.keys(places).filter((item) => ` ${tag} `.includes(` ${item} `)).sort((a, b) => b.length - a.length)[0];
@@ -1554,7 +1560,7 @@ This one must look clearly different from all of them at a glance, so settle tha
   const FOOT = /\b(?:heels?|shoes?|boots?|footwear|sandals?|sneakers|loafers|socks?)$/;
   const fromBook = (tag) => draft.people.some((person) => (draft.people.length > 1 || bookClothes(person).includes(tag)) && wearing(person, tag));
   const garment = (tag) => (GARMENT.test(tag) || COVERS.test(tag) || (fromBook(tag) && (!FOOT.test(tag) || draft.people.length > 1))) && !CHANGED.test(tag);
-  const quietGarment = (tag) => !(draft.people.length === 1 && BODY.test(tag) && placeOf(tag) <= 1) && (garment(tag) || noRoom(tag)) && (FOOT.test(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
+  const quietGarment = (tag) => !(draft.people.length === 1 && BODY.test(tag) && placeOf(tag) <= 1) && (garment(tag) || noRoom(tag)) && (FOOT.test(tag) && !onTheLeg(tag) && draft.people.length > 1 ? shotOptions().some((shot) => beyond(shot, tag)) : shotOptions().every((shot) => beyond(shot, tag)));
   const ofFace = (tag) => (FACIAL.test(tag) || /\bearrings?$/.test(tag)) && draft.people.some((person) => fixedLook(person, tag));
   const showsFace = (shot) => !!shot && !/\bwide shot\b/.test(shot) && !faceless({ tags: [shot] });
   const listed = (i, tag) => beyond(shotOptions()[i] || '', tag) || !(ofFace(tag) && showsFace(shotOptions()[i])) && ((draft.hides || [])[i] || []).some((item) => item === tag || (item.includes(' ') && tag.includes(item)));
@@ -1612,13 +1618,25 @@ This one must look clearly different from all of them at a glance, so settle tha
     return { base: baseText(''), people };
   };
   // Says so when the lorebook asks for something that can't work, instead of leaving him to spot it in a picture.
+  // Pieces of an outfit that no tag in it gives a color. "Red dress, short dress" is fine: the dress has one.
+  const noColour = (outfit) => {
+    const colour = /\b(?:black|white|gr[ae]y|blue|navy|aqua|red|green|brown|tan|yellow|pink|purple|orange|beige|gold|silver|multicolored|two-tone|plaid|camouflage|print)\b/;
+    const kind = (tag) => (tag.match(/\b(?:boots|shoes|heels|sandals|sneakers|loafers|footwear)$/) ? 'footwear' : (tag.match(/\b(dress|gown|skirt|shirt|blouse|pants|shorts|jacket|coat|hoodie|sweater|cardigan|cloak|cape|robe|gloves|thighhighs|pantyhose|scarf|necktie|hat)$/) || [])[1] || '').replace('gown', 'dress');
+    const known = new Set(outfit.filter((tag) => colour.test(tag)).map(kind));
+    const seen = new Set();
+    return outfit.filter((tag) => kind(tag) && !known.has(kind(tag)) && !seen.has(kind(tag)) && seen.add(kind(tag)));
+  };
   const lorebookCheck = () => {
     const list = loadTagList();
     return draft.people.map((person) => {
       const { looks = [], clothes = [], outfits = [], avoid = [] } = (castMember(person.name) || {}).set || {};
       const unknown = [...new Set([...looks, ...clothes, ...outfits.flat(), ...avoid])].filter((tag) => !list.exact(tag) && !PEOPLE.test(tag));
       return unknown.length ? `${person.name}'s Image tags have words that aren't tags, so NovelAI may ignore them: ${unknown.map((tag) => { const near = splitGarment(tag, list).tags.filter((other) => other !== tag).join(', ') || list.nearest(tag); return near ? `${tag} (try ${near})` : tag; }).join('; ')}.` : '';
-    }).filter(Boolean).join(' ');
+    }).concat(draft.people.map((person) => {
+      const { clothes = [], outfits = [] } = (castMember(person.name) || {}).set || {};
+      const plain = [...new Set([clothes, ...outfits].flatMap(noColour))];
+      return plain.length ? `${person.name}'s Image tags give no color for: ${plain.join(', ')}. NovelAI picks a new one each time, so add one, such as ${/^(?:.* )?(?:boots|shoes|heels|sandals|sneakers|loafers)$/.test(plain[0]) ? 'black footwear' : `black ${plain[0].split(' ').pop()}`}.` : '';
+    })).filter(Boolean).join(' ');
   };
   const showSize = () => {
     const shots = draft ? shotOptions() : [];
