@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.43
+// @version      0.7.44
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.43';
+  const VERSION = '0.7.44';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -677,26 +677,34 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
   // Named isn't the same as there. People are there when the story shows them doing something, or somebody speaks to them.
   // Talked about, thought about or remembered, they stay out of the picture.
   const THINKS_OF = /\b(?:about|of|like|unlike|than|to be|weren['’]?t|wasn['’]?t|isn['’]?t|remember\w*|recall\w*|mention\w*|miss(?:ed|es|ing)?|blam\w+|imagin\w+|pictur\w+|because of|thanks to|since|ex|former|named|called|ask\w* after)\s+(?:[\w'’-]+\s+){0,2}$/i;
+  const BACK_THEN = /\b(?:(?:time|years?|months?|weeks|days|past|history|life|partnership|happened|work(?:ed|ing)|business)\s+(?:with|to)|what|whatever|how|whether|if|as though)\s+$/i;
   const BODY_PARTS = 'hands?|eyes?|voice|face|arms?|fingers?|head|mouth|smile|gaze|shoulders?|breath|lips|hair|brow|jaw|laugh|grin|expression|fist|knees?|feet|foot|back';
-  const isThere = (person, near, before = '') => {
-    if (person.always) return true;
+  const SPEECH = /^([^"\n]*[^\s"(—–-])"(?=\s|$)|"([^"\n]*)(?:"|$)|^([^“”\n]*)”|“([^”\n]*)(?:”|$)/gm;
+  // The last stretch of the story, always from the start of a paragraph: half a speech reads like storytelling.
+  const lastLines = (text, length) => text.slice(text.lastIndexOf('\n', Math.max(0, text.length - length)) + 1);
+  // 'here', 'talked' (named, but not there), or '' when the text doesn't say.
+  const presence = (person, near, before = '') => {
+    if (person.always) return 'here';
+    const scene = lastLines(before.split(/^\s*(?:\*\s*){3}$|^\s*⁂\s*$/m).pop(), 6000);
     const names = [person.name, ...person.keys].filter((key) => key && !/^\/|&/.test(key)).map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length);
     const patterns = person.keys.filter((key) => /^\//.test(key)).map((key) => (key.match(/^\/(.+)\/[a-z]*$/) || [])[1]).filter(Boolean);
     const first = person.name.split(' ')[0];
     if (first.length > 2 && !/^(?:the|mrs?|ms|miss|dr|sir|lady|lord|captain|colonel|major|professor|father|sister|brother|old|young)$/i.test(first)) names.push(first);
-    const known = names.includes(first) && new RegExp(`(?<![\\p{L}\\p{N}])${first}(?![\\p{L}\\p{N}])`, 'u').test(near); // Frank, but not frank
-    if (!known && !inScene(person, near)) return false;
+    const named = (text) => inScene(person, text) || (names.includes(first) && new RegExp(`(?<![\\p{L}\\p{N}])${first}(?![\\p{L}\\p{N}])`, 'u').test(text)); // Frank, but not frank
+    if (!named(near) && !named(scene)) return '';
     let name;
-    try { name = `(?<![\\p{L}\\p{N}])(?:${[...names, ...patterns].join('|')})(?![\\p{L}\\p{N}])`; new RegExp(name, 'u'); } catch (error) { return true; }
-    const called = new RegExp(`(?:^|[,.!?…—-]\\s*|\\b(?:[Hh]ey|[Oo]h|[Hh]ello|[Hh]i|[Tt]hanks|[Tt]hank you|[Ss]orry|[Pp]lease|[Yy]es|[Nn]o|[Dd]ear)\\s+)${name}\\s*(?:[,.!?…—-]|$)`, 'u');
-    const quotes = (text) => [...text.matchAll(/"([^"\n]*)(?:"|$)|“([^”\n]*)(?:”|$)/gm)].map((found) => (found[1] || found[2] || '').trim());
-    if (quotes(near).some((said) => called.test(said))) return true;
-    const shows = (text) => text.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/gm, ' " ').split(/(?<=[.!?])\s+|\n+/).some((line) => [...line.matchAll(new RegExp(name, 'gu'))].some((found) => {
+    try { name = `(?<![\\p{L}\\p{N}])(?:${[...names, ...patterns].join('|')})(?![\\p{L}\\p{N}])`; new RegExp(name, 'u'); } catch (error) { return named(near) ? 'here' : ''; }
+    // "Brett, sit down" and "Sit down, Brett." are said to him. "Brett. He lied to you" and "it was Brett, who lied" aren't.
+    const ASIDE = '(?!,\\s*(?:who|whose|whom|the|my|your|her|his|our|their|and|or|a|an|of all)\\b)';
+    const called = new RegExp(`(?:(?:,|\\b(?:[Hh]ey|[Oo]h|[Hh]ello|[Hh]i|[Tt]hanks|[Tt]hank you|[Ss]orry|[Pp]lease|[Yy]es|[Nn]o|[Dd]ear))\\s+${name}\\s*${ASIDE}(?:[,.!?…—-]|$)|(?:^|[.!?…—-]\\s*)${name}\\s*${ASIDE}[,!])`, 'u');
+    const quotes = (text) => [...text.matchAll(SPEECH)].map((found) => (found[1] || found[2] || found[3] || found[4] || '').trim());
+    const shows = (text) => text.replace(SPEECH, ' " ').split(/(?<=[.!?])\s+|\n+/).some((line) => [...line.matchAll(new RegExp(name, 'gu'))].some((found) => {
       const [front, after] = [line.slice(0, found.index), line.slice(found.index + found[0].length)];
-      if (THINKS_OF.test(front) || /^\s+(?:had|would have|used to|might have)\b|^['’]d\b/i.test(after)) return false;
+      if (THINKS_OF.test(front) || /^\s+(?:had|would have|used to|might have)\b|^['’]d\b/i.test(after) || BACK_THEN.test(front) || /^\s+(?:and (?:I|\w+)\s+(?:had|used to)|who had|hadn['’]t)\b/i.test(after)) return false;
       return !/^['’]s?\b/.test(after) || new RegExp(`^['’]s? (?:\\w+ )?(?:${BODY_PARTS})\\b`, 'i').test(after);
     }));
-    return shows(near) || shows(before.split(/^\s*(?:\*\s*){3}$|^\s*⁂\s*$/m).pop().slice(-6000));
+    if (shows(near) || shows(scene) || quotes(near).some((said) => called.test(said))) return named(near) ? 'here' : '';
+    return 'talked';
   };
 
   // ---- Checking tags against Danbooru's ----
@@ -2939,19 +2947,51 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const showCast = () => {
     const chip = (person) => {
       const el = make('button', `${BUTTON}padding:8px 12px;`, `${person.name} ×`);
-      on(el, 'click', () => { person.on = false; showCast(); });
+      on(el, 'click', () => { person.on = false; person.talked = true; showCast(); });
       return el;
     };
     const others = cast.filter((person) => !person.on);
     const picker = make('select', `${FIELD}width:auto;`);
     picker.append(...['Add someone', ...others.map((person) => person.name)].map((name) => make('option', '', name)));
-    on(picker, 'change', () => { others[picker.selectedIndex - 1].on = true; showCast(); });
+    on(picker, 'change', () => { Object.assign(others[picker.selectedIndex - 1], { on: true, talked: false }); showCast(); });
     castRow.replaceChildren(...(cast.length ? ['In the scene:', ...cast.filter((person) => person.on).map(chip)] : []), ...(others.length ? [picker] : []));
   };
+  // Somebody who's only talked about comes out of the answer. If the answer gave them the player's part, the player gets it back.
+  const putRight = (answer) => {
+    const absent = (item) => { const known = castMember(item.name); return known && known.talked && !known.on && !isMe(known.name) ? known : null; };
+    const me = castMember(meBox.value.trim());
+    const wrong = answer.people.filter(absent);
+    if (!wrong.length) return;
+    const kind = (person) => ((person || {}).set || {}).kind;
+    const mine = me && !answer.people.some((person) => isMe(person.name)) && wrong.find((item) => kind(me) && kind(absent(item)) === kind(me) && !isYoung(absent(item)));
+    if (!mine && wrong.length === answer.people.length) return;
+    const from = mine && absent(mine);
+    const { looks = [], clothes = [] } = (from && from.set) || {};
+    const theirs = (tag) => tag !== kind(me) && !PEOPLE.test(tag) && (looks.includes(tag) || clothes.includes(tag) || GARMENT.test(tag));
+    for (const key of ['people', 'outfits', 'states', 'moods']) answer[key] = answer[key].flatMap((item) => {
+      const known = absent(item);
+      if (!known) return [item];
+      if (known !== from || !/^(?:people|moods)$/.test(key)) return [];
+      return [{ ...item, name: me.name, tags: item.tags.filter((tag) => !theirs(tag)) }];
+    });
+    if (!from) return;
+    const called = new RegExp(`\\b${asPattern(from.name)}\\b|\\b${asPattern(from.name.split(' ')[0])}\\b`, 'g');
+    for (const key of ['now', 'summary']) answer[key] = answer[key].replace(called, me.name);
+    // A garment of theirs goes from the sentence too.
+    const wear = clothes.filter((tag) => GARMENT.test(tag)).map((tag) => asPattern(tag.split(' ').pop()));
+    if (wear.length) answer.summary = answer.summary.replace(new RegExp(`\\b((?:an?|the) (?:man|woman)) (?:in|wearing) (?:an?|his|her) (?:[\\w-]+ ){0,3}(?:${wear.join('|')})\\b`, 'gi'), '$1');
+  };
+  const onlyTalkedAbout = () => {
+    const names = cast.filter((person) => person.talked && !person.on).map((person) => person.name);
+    return names.length ? [`These people are talked about but are not there. Never draw them, and never give anyone else their name, looks or clothes: ${names.join(', ')}.`] : [];
+  };
   const findCast = () => {
-    const near = `${earlierText(false).recent.slice(-1500)}\n${chosen ? chosen.text : ''}`;
+    const near = `${lastLines(earlierText(false).recent, 1500)}\n${chosen ? chosen.text : ''}`;
     const before = storyNow();
-    cast = (pageBook.length ? pageBook : load(bookKey(), [])).map((person) => ({ ...person, on: isThere(person, near, before), near: inScene(person, near) }));
+    cast = (pageBook.length ? pageBook : load(bookKey(), [])).map((person) => {
+      const found = presence(person, near, before);
+      return { ...person, on: found === 'here', talked: found === 'talked', near: inScene(person, near) };
+    });
     showCast();
   };
   on(bookButton, 'click', () => bookFile.click());
@@ -3051,9 +3091,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const keptOff = new Set();
       // A tie of his that slipped into the last picture shouldn't be handed on.
       for (const person of shown) if (lastOutfits[person.name]) lastOutfits[person.name] = lastOutfits[person.name].filter((tag) => !notTheirs(owners, [], list)(tag, person));
-      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...newMoment()], matches);
-      const absent = (item) => { const known = castMember(item.name); return !!known && !known.on && !!known.near && !isMe(known.name); };
-      if (answer.people.some((person) => !absent(person))) for (const key of ['people', 'outfits', 'states', 'moods']) answer[key] = answer[key].filter((item) => !absent(item));
+      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...onlyTalkedAbout(), ...newMoment()], matches);
+      putRight(answer);
       if (run === draftRun) say('Checking the tags...');
       if (run !== draftRun) return;
       // The story's own comings and goings back the answer up, in case it forgot the car.
