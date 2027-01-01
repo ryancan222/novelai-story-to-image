@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.60
+// @version      0.7.61
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.60';
+  const VERSION = '0.7.61';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1605,7 +1605,7 @@ This one must look clearly different from all of them at a glance, so settle tha
       const parts = shot.split(',').map((part) => part.trim()).filter(Boolean);
       const seen = partly.filter((tag) => !cutOff(i, tag) && !parts.includes(tag));
       // Framing gets more push than the clothes, or the clothes win.
-      const firm = parts.filter((part) => FIRM.test(part));
+      const firm = parts.filter((part) => FIRM.test(part) || (draft.near && /^(?:foreshortening|hand focus)$/.test(part)));
       return join([firm.length && push > 1 ? `${push}::${firm.join(', ')} ::` : firm.join(', '), ...parts.filter((part) => !firm.includes(part)), ...seen, reach(shot) >= 0 && !/full body|wide shot/.test(shot) && '-1::full body ::']);
     });
     return options.length > 1 ? `||${options.join('|')}||` : options[0];
@@ -1931,6 +1931,80 @@ This one must look clearly different from all of them at a glance, so settle tha
     const both = view === 'with' ? draft.shots.filter((shot) => shot.both) : [];
     return both.length ? both : draft.shots.filter((shot) => !shot.both && shot.pov === (view === 'pov'));
   };
+  // ---- Framing a touch ----
+  // Hands on somebody have to reach what they're touching. Ask for hands on a foot in a picture of a face, and NovelAI
+  // draws a spare foot next to the face. So the shot is set by the part being touched: 1 head, 2 body and arms, 3 thigh or knee, 4 lower leg or foot.
+  const TOUCHED = [
+    [4, 'foot|feet|toes?|soles?|ankles?|shins?|cal(?:f|ves)|shoes?|boots?|socks?|shoelaces?|laces'],
+    [3, 'knees?|thighs?|legs?'],
+    [1, 'face|cheeks?|chin|jaw|lips|mouth|nose|forehead|temples?|ears?|hair|head|eyes?|glasses|neck'],
+    [2, 'hands?|fingers?|wrists?|arms?|elbows?|shoulders?|back|waist|hips?|sides?|stomach|belly|chest|collar|ribs'],
+  ];
+  const ANY_PART = TOUCHED.map(([, words]) => words).join('|');
+  const TOUCHING = '(?:massag|rub|hold|held|touch|strok|caress|squeez|bandag|wrap|tend|lift|grip|grab|cradl|cup|tickl|kiss|brush|comb|wash|dry|lac|unlac|ty(?:ing|es)|untying|examin|check|clean|stitch|splint|pull|press|pat|tak|tug|zip|unzip|unbuckl|support|knead|treat|dress)\\w*';
+  const OF_WHOM = "(?:(?:her|his|their)|(?:the |a )?(?:\\w+ )?(?:woman|man|girl|boy|person|viewer|another|other)['’]s)";
+  const TOUCHED_IN = [
+    `\\bhands? (?:\\w+ ){0,3}?(?:on|around|over|under|against) (${OF_WHOM}) (?:[\\w-]+ ){0,2}?(${ANY_PART})\\b`,
+    `\\b${TOUCHING} (?:\\w+ ){0,2}?(${OF_WHOM}) (?:[\\w-]+ ){0,2}?(${ANY_PART})\\b`,
+    `\\b(${OF_WHOM}) (?:[\\w-]+ ){0,2}?(${ANY_PART}) (?:[\\w'’]+ ){0,4}?(?:in|${TOUCHING}) `,
+  ].map((text) => new RegExp(text, 'gi'));
+  const TOUCHED_TAG = new RegExp(`^(?:(${ANY_PART}) (?:massage|rub)|hands? on (?:another's |her |his )?(${ANY_PART})|(?:holding|grabbing|touching|massaging|rubbing) (?:another's |her |his )(${ANY_PART}))$`);
+  const zoneOf = (word) => (TOUCHED.find(([, words]) => new RegExp(`^(?:${words})$`, 'i').test(word)) || [0])[0];
+  // Who is touching what, as far as this view goes: what the viewer's hands are on, or what one person drawn does to another.
+  const touchIn = (view) => {
+    const pov = view !== 'with' && HANDS_ON.test(draft.fullSummary);
+    if (!pov && view === 'pov') return null;
+    const found = [];
+    for (const line of draft.fullSummary.split(/(?<=[.!?])\s+/)) {
+      if (pov || view === 'with' ? !(HANDS_ON.test(line) || (view === 'with' && VIEWER.test(line))) : !(/\b(?:man|boy|he|his|him)\b/i.test(line) && /\b(?:woman|girl|she|her)\b/i.test(line))) continue;
+      for (const test of TOUCHED_IN) for (const [all, whose, part] of line.matchAll(test)) {
+        // "In the viewer's hands" says whose hands they are, not what they're on.
+        if (/viewer/i.test(whose) && /^(?:hands?|fingers?|arms?)$/i.test(part)) continue;
+        if (/\bhands?$/i.test(all) && /\bin (?:her|his|their) hands?$/i.test(all)) continue;
+        found.push({ zone: /viewer/i.test(whose) ? 2 : zoneOf(part), part: part.toLowerCase(), whose: /viewer/i.test(whose) ? '' : whose.toLowerCase() });
+      }
+    }
+    const tagged = [...draft.tags, ...draft.people.flatMap((person) => person.tags), ...(draft.touch || []).flatMap(([, tags]) => tags)].map((tag) => tag.match(TOUCHED_TAG)).filter(Boolean).map((match) => match[1] || match[2] || match[3]);
+    if (!found.length && (pov || draft.people.length > 1)) found.push(...tagged.map((part) => ({ zone: zoneOf(part), part, whose: '' })));
+    // The one farthest from the face decides it, because that's the one a close shot loses.
+    const most = found.sort((a, b) => b.zone - a.zone)[0];
+    return most || (pov ? { zone: 2, part: '', whose: '' } : null);
+  };
+  const DISTANCE = /^(?:(?:very |extreme )?(?:wide|long|medium|cowboy) shot|full body|upper body|lower body|portrait|head and shoulders|(?:extreme )?close-?up(?: shot)?)$/;
+  const ANGLE = /^(?:from (?:above|below|side|behind|outside|front)|straight-on|dutch angle|three quarter view|profile)$/;
+  const TIGHT = /\b(?:close-?up|portrait|head and shoulders)\b/;
+  const atTouch = (tags, touch, view, used) => {
+    if (!touch || touch.zone < 2) return tags;
+    const words = (TOUCHED.find(([zone]) => zone === touch.zone) || [])[1];
+    const shows = (tag) => (!!touch.part && new RegExp(`\\b(?:${words})\\b`, 'i').test(tag)) || /\b(?:viewer|his|her|their|pov) ?(?:['’]s )?hands?\b/.test(tag);
+    const text = tags.join(', ');
+    const named = tags.some(shows);
+    const list = loadTagList();
+    const swap = (to, off = () => false) => [...to, ...tags.filter((tag) => !DISTANCE.test(tag) && !TIGHT.test(tag) && !to.includes(tag) && !off(tag))];
+    const child = draft.people.some((person) => ageOf(person) && ageOf(person) < 18);
+    // "On her eyes" would pull a wider shot straight back in.
+    const upClose = (tag) => !list.exact(tag) && !isFace(tag) && !GAZE.test(tag) && /\b(?:eyes?|rim|lips)\b/.test(tag);
+    if (touch.zone === 2) return TIGHT.test(text) && !named ? swap(['upper body'], upClose) : tags;
+    if (touch.zone === 3) return (TIGHT.test(text) || /\bupper body\b/.test(text)) && !(TIGHT.test(text) && named) ? swap(['cowboy shot'], upClose) : tags;
+    if (view !== 'pov' || child) return (TIGHT.test(text) && !named) || /\b(?:upper body|cowboy shot)\b/.test(text) ? swap(view === 'pov' ? ['full body'] : ['full body', 'from side'], (tag) => ANGLE.test(tag)) : tags;
+    // Through the eyes of whoever is down at their feet: the foot is nearest, and the face is at the far end.
+    const only = draft.people.length === 1 ? draft.people[0] : null;
+    const whose = (!only && touch.whose) || (only ? { girl: 'her', boy: 'his' }[['girl', 'boy'].find((kind) => only.tags.includes(kind))] || 'their' : 'the');
+    const their = /^(?:her|his|their)$/.test(whose) ? whose : 'the';
+    const pair = /^(?:foot|ankle|calf|shin|shoe|boot|sock)$/.test(touch.part) ? [`${their} other leg beside it`] : [];
+    const held = `${whose} ${touch.part} in the viewer's hands`;
+    const ways = {
+      whole: ['full body', 'foreshortening', `${held} nearest the viewer`, ...pair, `the rest of ${{ her: 'her', his: 'him' }[their] || 'them'} beyond`, `${their} face farthest away`],
+      face: ['foreshortening', `${held} at the bottom of the frame`, ...pair, `${their} legs leading away to ${their} face`, `${their} face in focus beyond`],
+      hands: ['foreshortening', 'hand focus', 'depth of field', `${held} large in the foreground`, `${their} face small and blurred in the background`],
+    };
+    const first = TIGHT.test(text) ? (named ? 'hands' : 'face') : 'whole';
+    const way = [first, 'face', 'whole', 'hands'].find((item) => !used.has(item)) || first;
+    used.add(way);
+    // What the shot said about where things are was written for the old camera position.
+    const placed = (tag) => ANGLE.test(tag) || shows(tag) || /\b(?:foreground|perspective|viewpoint)\b/.test(tag) || (!list.exact(tag) && !isFace(tag) && !GAZE.test(tag) && /\b(?:eyes?|face|lips|head|body|legs?|lap|knees?|shoulders?|background|frame|visible|edge|left|right|focus)\b/.test(tag)) || (way === 'hands' && /\bblurry background\b/.test(tag));
+    return swap(ways[way], placed);
+  };
   // The draft's own shots for this view, strongest first. Another shot steps through them.
   const nextShot = () => {
     draft.hides = [];
@@ -1949,13 +2023,22 @@ This one must look clearly different from all of them at a glance, so settle tha
     const far = shots.filter((shot) => reach(shot.tags.join(', ')) < 0 && shot.tags.some((tag) => /full body|wide shot/.test(tag)));
     if (far.length < shots.length) shots = shots.filter((shot) => !far.slice(1).includes(shot));
     // Each shot carries its own gaze and expression when one person is drawn.
-    const textOf = (shot) => join(shot.tags.filter((tag) => suits(tag, shot) && !draft.tags.includes(tag) && !shot.hides.includes(tag)));
-    const texts = shots.map(textOf);
+    const touch = touchIn(draft.view);
+    const used = new Set();
+    draft.near = false;
+    const framed = shots.map((shot) => {
+      const own = shot.tags.filter((tag) => suits(tag, shot) && !draft.tags.includes(tag) && !shot.hides.includes(tag));
+      const tags = atTouch(own, touch, draft.view, used);
+      if (tags !== own && tags.includes('foreshortening')) draft.near = true;
+      // A shot that has been moved shows things the old one hid.
+      return { text: join(tags), hides: tags === own ? shot.hides : [] };
+    });
+    const texts = framed.map((shot) => shot.text);
     const count = shots.length + (mixBox.checked && shots.length > 1 ? 1 : 0);
     draft.shotAt = draft.shotView === draft.view ? (draft.shotAt + 1) % count : 0;
     draft.shotView = draft.view;
     const at = draft.shotAt - (count - shots.length);
-    draft.hides = at < 0 ? shots.map((shot) => shot.hides) : [shots[at].hides];
+    draft.hides = at < 0 ? framed.map((shot) => shot.hides) : [framed[at].hides];
     shotBox.value = at < 0 ? `||${texts.join('|')}||` : texts[at];
     draft.shotText = shotBox.value;
     shotWhy.textContent = at < 0
@@ -1974,7 +2057,7 @@ This one must look clearly different from all of them at a glance, so settle tha
       shot[kind] = list[Math.floor(Math.random() * list.length)];
     }
     lastShot = shot;
-    shotBox.value = join([shot.frame, shot.angle, shot.look]);
+    shotBox.value = join(atTouch(splitTags(join([shot.frame, shot.angle, shot.look])), touchIn(draft.view), draft.view, new Set()));
   };
 
   // ---- Keeping the player's own character out of the picture ----
@@ -2006,7 +2089,7 @@ Quiet everyday moments: upper body, camera at table height, light from a window 
 Whatever they are chasing, facing, holding or reacting to must be in the frame, or clearly where they are looking. Avoid the flat default of one person side-on, full length, centred and at eye level. Each Shot line must be a really different picture of the same moment, with the strongest first, and must make sense by itself, because only one gets used. When just one person is drawn, also give each Shot where they are looking, and one small gesture, chosen to suit that angle and true to Now, and leave gaze and expression out of the Character line.
 After face: put 1 or 2 expression tags that fit their Mood, worded a little differently in each Shot, whenever any of the face can be seen. If the face can't be seen, because they are seen from behind, turned away, or their head is outside the frame, write face: hidden and no expression or eye tags at all. Keep what they are mainly doing in the Character line. Never vary age, looks or clothes. Always say how close the shot is, such as close-up, portrait, upper body, cowboy shot or wide shot.
 Stay close. Give the Shot lines of one kind different distances and different angles, and let at most one of them be a full body or wide shot, only when the size of the place or the whole figure is the point of the moment. For the rest, make the composition interesting: something large and blurred in the foreground, framed by a window, doorway or mirror, a strong angle from below or above, dutch angle, the face off to one side with space where they are looking, deep shadow, or light from behind.
-A generator widens or turns the shot to fit in everything it's told about, so finish each Shot line, after face:, with hides: and every clothing or looks tag, and every one of the Details, that this exact shot wouldn't show. Leave the place, the light, the poses and the actions out of hides. Picture the frame and go through them one by one: is it below or outside the edge, on the side turned away, covered by something, or too small to see from there? Anything on a part of the body that is in the frame and facing it is visible, so never list it. Copy those tags word for word, or write hides: none. If something that matters to the moment would be hidden, make one of the Shot lines show it. Frame people for the story, never to show off their bodies.`;
+A generator widens or turns the shot to fit in everything it's told about, so finish each Shot line, after face:, with hides: and every clothing or looks tag, and every one of the Details, that this exact shot wouldn't show. Leave the place, the light, the poses and the actions out of hides. Picture the frame and go through them one by one: is it below or outside the edge, on the side turned away, covered by something, or too small to see from there? Anything on a part of the body that is in the frame and facing it is visible, so never list it. Copy those tags word for word, or write hides: none. If something that matters to the moment would be hidden, make one of the Shot lines show it. When someone's hands are on someone, every Shot line has to have the part they're touching in the frame. In a Shot pov, the camera is where the person touching is, so that part is nearest and the rest of the other person leads away behind it: rubbing a foot is seen from the foot end, with the face far off, never in a portrait. Frame people for the story, never to show off their bodies.`;
   const viewRules = (view) => {
     const me = meBox.value.trim() || 'the player';
     const rules = me ? [`A line marked (${me}'s turn) starts ${me}'s part, where "I" is ${me}. In the reply after it, "I" is the other character. In Scene to draw, those replies are marked (Reply).`, `Settle whose each action, pose and expression is before you write any line. In ${me}'s turns, whatever "I" do, hold or feel is ${me}'s, and so is whatever a reply says "he", "you" or ${me} does or feels, when that means ${me}. None of it goes in anyone else's Mood, Character or Shot lines, or in Tags. If ${me} blushes, hides or leans back, the others are seen reacting to that in their own way, doing what the replies say they do.`] : [];
@@ -2136,6 +2219,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (draft.contact && view === 'out') for (const group of [draft, ...draft.people]) {
       draft.touch.push([group, group.tags.filter((tag) => TOUCH_TAG.test(tag))]);
       group.tags = group.tags.filter((tag) => !TOUCH_TAG.test(tag));
+    }
+    const byHand = view === 'out' && HANDS_ON.test(draft.fullSummary) ? touchIn(view) : null;
+    if (byHand && byHand.part) for (const group of [draft, ...draft.people]) {
+      const held = group.tags.filter((tag) => { const match = tag.match(TOUCHED_TAG); return match && zoneOf(match[1] || match[2] || match[3]) === byHand.zone; });
+      draft.touch.push([group, held]);
+      group.tags = group.tags.filter((tag) => !held.includes(tag));
     }
     const mine = draft.people.filter((person) => isMe(person.name));
     draft.people = draft.people.filter((person) => !isMe(person.name));
@@ -3095,7 +3184,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.60 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.61 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
