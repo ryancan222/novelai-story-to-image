@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.55
+// @version      0.7.56
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.55';
+  const VERSION = '0.7.56';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1913,6 +1913,24 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const summaryFor = (view, text) => (view === 'pov' ? text : view === 'with' ? text.replace(/\b(the) viewer\b/gi, (all, the) => `${the} ${myWord()}`).replace(/\bthe (man|woman)\b[^.!?]*/gi, (part, who) => part.slice(0, 7).concat(part.slice(7).replace(new RegExp(`\\bthe ${who}['’]s\\b`, 'gi'), who.toLowerCase() === 'man' ? 'his' : 'her'))) : withoutViewer(text));
   const HANDS_ON = /\bviewer(?:['’]s (?:hands?|fingers|arms?)\b|[^.]*\b(?:unbuckl|hold|touch|reach|grab|hand(?:s|ing) |pull|push|carr|catch|lift|help|wip|bandag|strok|pat(?:s|ting)|offer|pass(?:es|ing) |pour|open))/i;
   const FACING = /^(?:face-to-face|facing each other)$/;
+  // ---- Two people touching are both in the picture ----
+  const WHOSE = "(?:another|other|person)(?:['’]s)?";
+  const TOUCH_TAG = new RegExp(`^(?:(?:mutual |group |imminent )?hug(?: from behind)?|(?:incoming )?kiss|(?:cheek|forehead|hand|neck|french|imminent) kiss|kissing(?: \\w+)?|holding hands|interlocked fingers|cuddling|spooning|snuggling|embrac(?:e|ing)|arms? (?:around|over) (?:\\w+['’]s )?(?:neck|waist|shoulders?|back)|arms? around ${WHOSE}|locked arms|arm in arm|carrying person|princess carry|piggyback|shoulder carry|sitting on (?:lap|person)|lap pillow|dancing together|slow dancing|headlock|wrestling|head on ${WHOSE} (?:shoulder|chest|lap)|heads together|leaning on person|hands? on ${WHOSE} [\\w ]+|(?:holding|grabbing|touching) ${WHOSE} [\\w ]+)$`);
+  const TOUCHES = /\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing)|cuddl\w*|snuggl\w*|kiss(?:es|ed|ing)?|hold(?:s|ing)? hands|hand in hand|arm in arm|arms? (?:\w+ )?(?:a?round|over|about) (?!(?:her|his|their) own\b)(?:[\w'’]+ )?(?:neck|waist|shoulders?|back|him|her|them|viewer)|danc(?:es|ing) (?:together|with)|lean(?:s|ing) (?:on|against|into) (?:him|her|them|the viewer|the man|the woman)|(?:carr(?:ies|ying)|wrestl(?:es|ing)|tackl(?:es|ing)|grappl(?:es|ing)) (?:with )?(?:him|her|them|the viewer|the man|the woman|a man|a woman))\b/i;
+  const UNTOUCHED = /\b(?:about to|after|before|almost|nearly|earlier|wants? to|hop(?:es|ing) to|let(?:s|ting)? go|no longer|(?:step|pull|draw|mov)\w* (?:back|away)|dream\w*|remember\w*|imagin\w*|thinking|photo\w*|picture of|hug(?:s|ging) (?:her|his|their) (?:own )?(?:knees|legs|chest|pillow|coat|bag|arms))\b/i;
+  const touching = (answer) => {
+    const me = meBox.value.trim();
+    const other = answer.people.filter((person) => !isMe(person.name));
+    if (!castMember(me) || !other.length) return false;
+    const first = (name) => new RegExp(`\\b${asPattern(name.split(' ')[0])}\\b`, 'i');
+    const named = (line) => first(me).test(line) || /\bviewer\b/i.test(line);
+    const lines = `${answer.now} ${answer.summary}`.split(/(?<=[.!?])\s+/).filter((line) => TOUCHES.test(line) && !UNTOUCHED.test(line));
+    if (lines.some(named)) return true;
+    // With nobody else drawn, whoever she has her arms round is the player, unless the story's line names somebody else.
+    if (other.length > 1 || cast.some((person) => !isMe(person.name) && !first(person.name).test(other[0].name) && lines.some((line) => first(person.name).test(line)))) return false;
+    const unsaid = !UNTOUCHED.test(`${answer.now} ${answer.summary}`);
+    return !!lines.length || (unsaid && [...answer.tags, ...other[0].tags].some((tag) => TOUCH_TAG.test(tag)));
+  };
   const applyView = (view, again) => {
     const drop = (group, test) => {
       group.tags = group.tags.filter((tag) => !test(tag));
@@ -1932,6 +1950,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       if (['pov', 'out', 'with'].some((item) => summaryBox.value === summaryFor(item, draft.fullSummary))) summaryBox.value = summaryFor(view, draft.fullSummary);
     }
     draft.people = draft.people.filter((person) => !person.shadow);
+    // Nobody hugs the air. The hug comes back if the picture is switched to one that has room for it.
+    for (const [group, tags] of draft.touch || []) group.tags.push(...tags.filter((tag) => !group.tags.includes(tag)));
+    draft.touch = [];
+    if (draft.contact && view === 'out') for (const group of [draft, ...draft.people]) {
+      draft.touch.push([group, group.tags.filter((tag) => TOUCH_TAG.test(tag))]);
+      group.tags = group.tags.filter((tag) => !TOUCH_TAG.test(tag));
+    }
     const mine = draft.people.filter((person) => isMe(person.name));
     draft.people = draft.people.filter((person) => !isMe(person.name));
     if (!draft.people.length) {
@@ -1953,7 +1978,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     drop(draft, (tag) => PEOPLE.test(tag) || (!both && draft.people.length === 1 && FACING.test(tag)));
     if (both) draft.people.push(draft.me);
     const kinds = ['girl', 'boy', 'other'].map((kind) => [kind, draft.people.filter((person) => person.tags.includes(kind)).length]);
-    draft.tags.unshift(...kinds.filter(([, count]) => count).map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 ? ['solo'] : []), ...(view === 'pov' ? ['pov', ...(HANDS_ON.test(draft.fullSummary) ? ['pov hands'] : [])] : []));
+    draft.tags.unshift(...kinds.filter(([, count]) => count).map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 && !(draft.contact && view === 'pov') ? ['solo'] : []), ...(view === 'pov' ? ['pov', ...(HANDS_ON.test(draft.fullSummary) ? ['pov hands'] : [])] : []));
     for (const person of draft.people) {
       if (person.shadow || person.tags.some((tag) => GAZE.test(tag))) continue;
       if (framing() === 'scene' && shotsFor(view).some((shot) => view !== 'pov' || shot.tags.some((tag) => GAZE.test(tag)))) continue;
@@ -2206,7 +2231,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const NOT_REALLY = /\bminute(?:['’]?s)?['’]?\s*$|\b(?:a|an|the)\s+(?:(?:short|long|quick|brief)\s+)?$|\b(?:want\w*|wish\w*|need\w*|should|could|would|will|shall|might|may|must|can|cannot|to|if|before|until|once|not|never|without|instead of|let['’]?s|imagin\w+|remember\w*|n['’]t)\b(?:\s+[\w'’]+){0,3}\s*$|['’]ll(?:\s+\w+){0,3}\s*$|n['’]t(?:\s+\w+){0,3}\s*$|\b(?:had|['’]d)(?:\s+\w+){0,2}\s*$|['’]d(?:\s+\w+){0,2}\s*$/i;
   // Into the shower, or into the bathroom with an armful of clothes. The word itself isn't a place on the list.
   const TO_WASH = new RegExp(`\\b${GOING}\\b[^.!?;]{0,30}?\\b(?:into|in|under) the (?:hot |warm |cold )?(?:shower|bath|bathtub|tub)\\b(?!room)`, 'gi');
-  const CARRIES = new RegExp(`\\b(?:took|take|takes|taking|br(?:ing|ings|inging|ought)|carr(?:y|ies|ied|ying))\\b[^.!?;]{0,45}?\\b(?:into|to)\\s+${THE_PLACE}\\s+with (?:me|us|him|her|them)\\b`, 'gi');
+  const CARRIES = new RegExp(`\\b(?:took|take|takes|taking|br(?:ing|ings|inging|ought)|carr(?:y|ies|ied|ying))\\b[^.!?;]{0,45}?\\b(?:(?:into|to)\\s+${THE_PLACE}\\s+with (?:me|us|him|her|them)|into\\s+${THE_PLACE})\\b`, 'gi');
   // Up or down the stairs leaves the room, and the next room somebody is said to be in is where they are.
   const LEVEL = new RegExp(`\\b${GOING}\\b(?:\\s+(?:back|straight|right|quietly|slowly))?\\s+(?:upstairs|downstairs|(?:up|down) the stairs)\\b`, 'gi');
   const FOUND_IN = new RegExp(`\\b(?:is|was|are|were|sat|stood|sitting|standing|waiting|lay|lying)\\b[^.!?;,]{0,25}?\\b(?:in|inside)\\s+${THE_PLACE}`, 'gi');
@@ -2874,7 +2899,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.55 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.56 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
@@ -3154,6 +3179,22 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   // Nobody sleeps in glasses and hoops. In bed they're off without being told, until they're up again.
   const TO_BED = /\b(?:g[eo]t(?:s|ting)?|climb\w*|crawl\w*|slip\w*|slid\w*) (?:back )?(?:into|in) (?:my |her |his |the )?bed\b|\bwent to sleep\b|\bpull\w* the (?:\w+ )?(?:quilt|duvet|covers|blankets?|bedclothes) (?:up|over|around|round|to)\b/i;
   const OUT_OF_BED = /\b(?:st(?:oo|an)d(?:s|ing)? up|on my feet|(?:went|walked|padded|came) (?:in)?to the (?!bed)|(?:went|walked|padded|came) down(?:stairs)?|w[ao]ke|woken|wak(?:es|ing)|awoke|out of bed|g[eo]t(?:s|ting)? (?:up|dressed)|threw (?:off|back) the)\b/i;
+  // Round, rectangular, black-framed: one pair at a time, and their own unless the story puts them in others.
+  const FRAMES = /^(?:round|rectangular|square|oval|semi-circular|triangular|heart-shaped|star-shaped|rimless|semi-rimless|under-rim|over-rim|\w+-framed) eyewear$/;
+  const framesIn = (said, looks) => {
+    if (!/\b(?:glasses|spectacles|eyewear|frames)\b/i.test(said)) return '';
+    const mine = looks.filter((tag) => FRAMES.test(tag)).map((tag) => tag.split(' ')[0]);
+    let frames = '';
+    for (const [all, before, at] of [...said.matchAll(/((?:[\w-]+,? ){0,5})(?:glasses|spectacles|eyewear|frames)\b/gi)].map((found) => [found[0], found[1], found.index])) {
+      const lead = said.slice(Math.max(0, at - 30), at) + before;
+      const on = /\b(?:put\w*|wear\w*|wore|slip\w*|slid\w*|push\w*|had|has|in|with|try\w*|tried|swap\w*|chang\w*)\b/i.test(lead) && !NOT_YET.test(lead.replace(before, ''));
+      if (!on || (/\b(?:t[ao]ok|tak(?:e|es|en|ing)|slip\w*|pull\w*|slid\w*) off\b|\bremov\w+/i.test(lead))) continue;
+      const shape = (before.toLowerCase().match(/\b(?:round|rectangular|square|oval|semi-circular|triangular|heart-shaped|star-shaped)\b/) || [])[0];
+      if (/\b(?:own|usual|normal|regular|proper|old)\b/i.test(before) || mine.includes(shape)) frames = 'own';
+      else if (shape) frames = `${shape} eyewear`;
+    }
+    return frames;
+  };
   const lookKey = () => `looksNow:${storyKey()}`; // holds snippets of story, so in Violentmonkey's storage only
   // Whose hair a sentence is about: in a reply, I is the one drawn, unless nobody there says I.
   const looksNow = (person) => {
@@ -3183,10 +3224,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const hers = called.test(said) || (!his && narrates ? teller && /\b(?:I|my)\b/i.test(said) : alone && she.test(said) && !/\b(?:a|an|the) (?:\w+ )?(?:woman|girl|man|boy|waitress|waiter|stranger|guard|nurse)\b/i.test(said));
         const hair = HAIR.test(said);
         if (hers) {
+          const frames = framesIn(said, looks);
+          if (frames) { now.frames = frames; now.framesBack = left; }
           if (hair || (about && /\bit\b/i.test(said))) { const done = hairIn(said, looks); if (done) { now.hair = done; now.hairBack = left; } about = true; }
           const [off, on] = [said.search(EYES_OFF), said.search(EYES_ON)];
           if (off >= 0 && off >= on && !NOT_YET.test(said.slice(Math.max(0, off - 40), off))) { now.eyes = 'off'; now.eyesBack = left; }
           else if (on >= 0 && !NOT_YET.test(said.slice(Math.max(0, on - 40), on))) { now.eyes = 'on'; now.eyesBack = left; if (now.bed) now.bed = 'reading'; }
+          if (frames && now.eyes === 'off' && /\b(?:put|puts|putting|swapp?\w*|chang\w*|wearing|wore|tried|trying) /i.test(said.replace(/^.*\b(?:off|removed)\b/i, ''))) { now.eyes = 'on'; now.eyesBack = left; }
           const [down, up] = [said.search(TO_BED), said.search(OUT_OF_BED)];
           const does = (at) => at >= 0 && !NOT_YET.test(said.slice(Math.max(0, at - 40), at).split(/,\s*(?:so|but|then|and then)\b/).pop());
           if (does(down) && down > up) { now.bed = 'asleep'; now.bedBack = left; } else if (does(up)) { now.bed = 'up'; now.bedBack = left; }
@@ -3200,6 +3244,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const still = (back) => !undid || back > undid;
       if (!now.hair && saved.hair && still(saved.hairBack)) { now.hair = saved.hair; now.hairBack = 1e9; now.slid = true; }
       if (!now.eyes && saved.eyes && still(saved.eyesBack)) { now.eyes = saved.eyes; now.eyesBack = 1e9; now.slid = true; }
+      if (!now.frames && saved.frames && still(saved.framesBack || 0)) { now.frames = saved.frames; now.framesBack = 1e9; }
       if (!now.bed && saved.bed && still(saved.bedBack || 0)) { now.bed = saved.bed; now.bedBack = 1e9; now.slid = true; }
     }
     if (story.length > 400) GM_setValue(lookKey(), { ...(GM_getValue(lookKey(), {}) || {}), [name]: { ...now, from: signs(story), tail: tails(story), size: story.length } });
@@ -3209,18 +3254,22 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const LOOSE_HAIR = /^(?:(?:very |absurdly )?long|big|flowing|messy) hair$/;
   const looksChange = (person) => {
     const { looks = [] } = (castMember(person.name) || {}).set || {};
-    const { hair: styled, eyes: told, bed } = looksNow(person);
+    const { hair: styled, eyes: told, bed, frames: pair } = looksNow(person);
     const { wet } = washing(outfitName(person.name));
     const hair = wet && looks.some((tag) => HAIRDO.test(tag)) ? ['hair down'] : styled;
     const eyes = wet || bed === 'asleep' ? 'off' : told;
+    const framed = looks.some((tag) => FRAMES.test(tag));
+    const frames = framed && eyes !== 'off' && pair && pair !== 'own' ? pair : '';
     const inBed = wet || bed === 'asleep' || bed === 'reading';
     const up = !!hair && hair.includes('hair up') && !hair.some((tag) => looks.includes(tag));
-    const gone = looks.filter((tag) => (up && LOOSE_HAIR.test(tag)) || (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)) || (inBed && /\b(?:earrings?|necklace)$/.test(tag)));
-    return { gone, add: hair ? hair.filter((tag) => !looks.includes(tag)) : [], hair, eyes, wears: looks.some((tag) => EYEWEAR.test(tag)) };
+    const gone = looks.filter((tag) => (up && LOOSE_HAIR.test(tag)) || (hair && HAIRDO.test(tag) && !hair.includes(tag)) || (eyes === 'off' && EYEWEAR.test(tag)) || (frames && FRAMES.test(tag)) || (inBed && /\b(?:earrings?|necklace)$/.test(tag)));
+    return { gone, add: [...(hair ? hair.filter((tag) => !looks.includes(tag)) : []), ...(frames ? [frames] : [])], hair, eyes, frames, strange: (tag) => framed && FRAMES.test(tag) && tag !== frames && (!!frames || !looks.includes(tag)), wears: looks.some((tag) => EYEWEAR.test(tag)) };
   };
   const rightNow = (person) => {
     const { gone, add, eyes, wears } = looksChange(person);
-    const said = [add.length && `hair now: ${add.join(', ')}`, eyes === 'off' && wears && 'glasses are off', gone.length && `so not: ${gone.join(', ')}`].filter(Boolean);
+    const style = add.filter((tag) => !FRAMES.test(tag));
+    const frames = add.find((tag) => FRAMES.test(tag));
+    const said = [style.length && `hair now: ${style.join(', ')}`, frames && `glasses now: ${frames}`, eyes === 'off' && wears && 'glasses are off', gone.length && `so not: ${gone.join(', ')}`].filter(Boolean);
     return said.length ? `; Right now, because the story says so: ${said.join('; ')}` : '';
   };
   const applyLooks = (person) => {
@@ -3228,7 +3277,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const { looks = [] } = (castMember(person.name) || {}).set || {};
     if (!hair && looks.some((tag) => HAIRDO.test(tag)) && !person.tags.some((tag) => /^no /.test(tag) && HAIRDO.test(tag))) person = { ...person, tags: person.tags.filter((tag) => !HAIRDO.test(tag) || looks.includes(tag)) };
     if (!gone.length && !add.length) return person;
-    return { ...person, tags: [...new Set([...person.tags.filter((tag) => !gone.includes(tag) && !(hair && HAIRDO.test(tag)) && !(hair && hair.some((own) => /hair clip/.test(own)) && /^(?:hair ?clip|barrette|hair ornament)s?$/.test(tag)) && !(gone.some((own) => EYEWEAR.test(own)) && EYEWEAR.test(tag))), ...add, ...gone.map((tag) => `no ${tag}`)])] };
+    return { ...person, tags: [...new Set([...person.tags.filter((tag) => !gone.includes(tag) && !(hair && HAIRDO.test(tag)) && !(hair && hair.some((own) => /hair clip/.test(own)) && /^(?:hair ?clip|barrette|hair ornament)s?$/.test(tag)) && !(!add.some((own) => FRAMES.test(own)) && gone.some((own) => EYEWEAR.test(own)) && EYEWEAR.test(tag))), ...add, ...gone.map((tag) => `no ${tag}`)])] };
   };
   // Takes a garment out of "wearing a black hoodie over a red dress" when it isn't one of theirs.
   const undress = (text, stray, man, hidden = () => false) => text.split(/(?<=[.!?])\s+/).map((line) => {
@@ -3464,6 +3513,16 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       // "Her light frown, his embarrassed": each look goes to the one it belongs to.
       const other = { man: ['his', 'her'], woman: ['her', 'his'] }[myWord()];
       const onlyOne = answer.people.filter((person) => !isMe(person.name));
+      // "Ryan: wide eyes" is Ryan's, and so is what follows, until the next name.
+      if (view !== 'in' && meBox.value.trim()) for (const shot of answer.shots) {
+        let whose = '';
+        shot.face = shot.face.filter((tag) => {
+          const label = tag.match(/^([\p{L}][\p{L}'’ -]*?)\s*[:=]\s*(?=\S)/u);
+          if (label) whose = label[1];
+          return !whose || !(isMe(whose) || whose.toLowerCase() === myWord() || /^(?:the )?(?:viewer|player)$/i.test(whose));
+        });
+        shot.tags = shot.tags.filter((tag) => !new RegExp(`^(?:${{ man: 'his', woman: 'her' }[myWord()] && onlyOne.every((person) => !person.tags.includes({ man: 'boy', woman: 'girl' }[myWord()])) ? `${{ man: 'his', woman: 'her' }[myWord()]}|` : ''}${asPattern(meBox.value.trim().split(' ')[0])}['’]s) (?:\\w+ )?(?:face|eyes|expression|gaze|mouth|smile|eyebrows?)\\b`, 'i').test(tag));
+      }
       if (view !== 'in' && other && onlyOne.length === 1 && onlyOne[0].tags.includes({ his: 'girl', her: 'boy' }[other[0]])) for (const shot of answer.shots) {
         shot.face = shot.face.filter((tag) => !new RegExp(`^${other[0]}\\s`, 'i').test(tag)).map((tag) => tag.replace(new RegExp(`^${other[1]}\\s+`, 'i'), ''));
       }
@@ -3482,6 +3541,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const alike = answer.people.some((person) => !isMe(person.name) && person.tags.includes(kind));
         if (kind && !alike && answer.shots.some((shot) => !shot.pov && !shot.both && shot.tags.some((tag) => mine.test(tag) && !/^(?:looking|facing|watching|gazing|glancing)\b/.test(tag)))) answer.view = 'with';
       }
+      // Two people touching can't be a picture of one of them.
+      const contact = view !== 'in' && touching(answer);
+      if (view === 'auto' && contact && answer.view !== 'pov') answer.view = 'with';
       // With the player out of the picture, what's theirs goes too: what they're doing, what only they're using, and the shots aimed at them.
       let playersOwn = () => false;
       let props = [];
@@ -3652,6 +3714,12 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       for (const set of [...answer.outfits]) set.tags = namelessTags(set.tags, people, list);
       for (const set of answer.states) for (const item of set.items) if (item[1] !== 'off') item[1] = namelessTags([item[1]], people, list)[0] || item[0];
       // Nor may the shared tags or a shot bring back hair or glasses the story has changed.
+      for (const person of drawnPeople) {
+        const { strange } = looksChange(person);
+        const other = (tag) => strange(list.exact(tag) || tag);
+        for (const group of [person, sameName(answer.outfits, person.name), ...(drawnPeople.length === 1 ? [answer, ...answer.shots] : [])].filter(Boolean)) group.tags = group.tags.filter((tag) => !other(tag));
+        if (drawnPeople.length === 1) answer.summary = answer.summary.replace(/\b(round|rectangular|square|oval) (?=(?:[\w-]+ )?(?:glasses|spectacles|eyewear))/gi, (all, shape) => (strange(`${shape.toLowerCase()} eyewear`) ? '' : all));
+      }
       for (const person of drawnPeople.length === 1 ? drawnPeople : []) {
         const { hair, eyes, gone } = looksChange(person);
         const old = (tag) => gone.includes(tag) || (eyes === 'off' && EYEWEAR.test(tag)) || (hair && HAIRDO.test(tag) && !/\s\S+\s\S+\s/.test(tag));
@@ -3702,6 +3770,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         spot: checkTags(namelessTags(answer.place.tags, people, list), list).tags,
         places: answer.places,
         shotAt: 0,
+        contact,
         shotView: '',
         faint: checkTags(answer.details, list).tags,
         people: answer.people.map((person) => applySet(applyOutfit(person, answer.outfits, answer.states))).map(polish),
