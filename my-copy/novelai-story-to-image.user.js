@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.59
+// @version      0.7.60
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.59';
+  const VERSION = '0.7.60';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -447,7 +447,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       .map(([, name, from, list]) => ({ name, from: from.toLowerCase(), tags: splitTags(list) })).filter((item) => item.tags.length);
     const states = [...onePerLine(before).matchAll(/^[ \t]*State:\s*([^=\n]+?)\s*=(.*)$/gim)].map(([, name, list]) => ({
       name,
-      items: list.split(';').map((item) => item.replace(/^([^:]*[^:\s]) ((?:hiked|pulled|pushed|rolled|ridden|bunched|rucked|torn|ripped|unbuttoned|unzipped|undone|open|untucked|loose(?:ned)?|off)(?: (?:up|down|open|aside))?)\s*$/i, '$1: $2').split(':').map((part) => cleanTag(part))).map(([garment, state]) => [garment, state && state.replace(/^loosened$/, 'loose')]).map(([garment, state]) => [garment, /^(?:hiked|pulled|pushed|rolled|ridden|bunched|rucked|torn|ripped|unbuttoned|unzipped|undone|open|untucked|loose|rumpled|wrinkled|crumpled|dirty|muddy|stained|soaked|wet)(?: (?:up|down|open|aside))?$/.test(state) ? (/ (?:up|down|open|aside)$/.test(state) ? `${garment} ${state}` : `${state} ${garment}`) : state]).filter(([garment, state]) => garment && state && !/^(?:on|worn|normal|as normal|none|intact|fine)$/.test(state)),
+      items: list.split(/;|,(?=[^,;:]+:)/).map((item) => item.replace(/^([^:]*[^:\s]) ((?:hiked|pulled|pushed|rolled|ridden|bunched|rucked|torn|ripped|unbuttoned|unzipped|undone|open|untucked|loose(?:ned)?|off)(?: (?:up|down|open|aside))?)\s*$/i, '$1: $2').split(':').map((part) => cleanTag(part))).map(([garment, state]) => [garment, state && state.replace(/^loosened$/, 'loose')]).map(([garment, state]) => [garment, /^(?:hiked|pulled|pushed|rolled|ridden|bunched|rucked|torn|ripped|unbuttoned|unzipped|undone|open|untucked|loose|rumpled|wrinkled|crumpled|dirty|muddy|stained|soaked|wet)(?: (?:up|down|open|aside))?$/.test(state) ? (/ (?:up|down|open|aside)$/.test(state) ? `${garment} ${state}` : `${state} ${garment}`) : state]).filter(([garment, state]) => garment && state && !/^(?:on|worn|normal|as normal|none|intact|fine)$/.test(state)),
     }));
     const facts = before.split(/^[ \t]*(?:State|Outfit|Where|Mood|Unseen):/im)[0].split(/^[ \t]*Earlier:/im);
     const now = facts.length > 1 ? tidy(facts[0], false) : '';
@@ -1225,7 +1225,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     return { el, view, corners: ['10px 0 0 10px', '0', '0 10px 10px 0'][i] };
   });
   const memory = make('div', 'white-space:pre-wrap;');
-  draftBox.append(lookCheck, groups, section('camera', 'Camera', true, viewRow, shotRow, shotWhy, cropNote), section('summary', 'Summary', false, summaryBox), section('notes', 'What it took from the story', false, memory),
+  const whoRow = make('div', `${ROW}align-items:center;`);
+  draftBox.append(whoRow, lookCheck, groups, section('camera', 'Camera', true, viewRow, shotRow, shotWhy, cropNote), section('summary', 'Summary', false, summaryBox), section('notes', 'What it took from the story', false, memory),
     section('strength', 'Keep out and emphasis', false, make('div', '', 'Keep out of the picture'), keepOutBox, pushLabel));
   const sendButton = make('button', `${BUTTON}flex:1;font-size:18px;padding:16px;`, 'Send to image page');
   const storyButton = make('button', BUTTON + DARK, 'Send story text');
@@ -1323,7 +1324,7 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const text = promptText().replace(/-\d*\.?\d+::[^:]*::/g, ' ');
     const drawn = draft ? draft.people : cast.filter((person) => person.on || person.near);
     const me = meBox.value.trim();
-    const young = [...drawn, ...(draft ? childHere : []), ...(me ? [{ name: me }] : [])].filter(isYoung);
+    const young = [...drawn, ...(draft ? childHere : []), ...((draft && draft.gone) || []).map((item) => item.person), ...(me ? [{ name: me }] : [])].filter(isYoung);
     if (!young.length && !YOUNG.test(text)) return '';
     const onlyYoung = !!draft && drawn.every(isYoung);
     const bare = !!draft && drawn.some((person) => isYoung(person) && person.bare && !person.tags.some((tag) => COVERS.test(tag)));
@@ -1756,6 +1757,141 @@ This one must look clearly different from all of them at a glance, so settle tha
     });
     return fold(ageLabel, make('div', 'font-weight:400;', 'Wearing now (saved until the story changes it)'), wearBox, chips, addBox);
   };
+  // ---- Taking somebody out of the picture, and putting them back ----
+  const MAN = { boy: 'man|boy|guy|men', girl: 'woman|girl|lady|women', other: 'person|figure' };
+  const kindIn = (person) => ['girl', 'boy', 'other'].find((kind) => person.tags.includes(kind)) || 'other';
+  // Tells words about one person from words about somebody else in the same picture.
+  const wordsAbout = (person, company) => {
+    const named = (who) => new RegExp(`\\b${asPattern(who.name.split(' ')[0])}\\b`, 'i');
+    const own = (who) => new Set(who.tags.flatMap((tag) => tag.toLowerCase().match(/[a-z]{4,}/g) || []).filter((word) => !/^(?:adult|looking|hair|eyes|with)$/.test(word)));
+    const kind = new RegExp(`\\b(?:${MAN[kindIn(person)]})\\b`, 'i');
+    const alike = company.filter((other) => kindIn(other) === kindIn(person));
+    const score = (who, text) => [...own(who)].filter((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)).length;
+    const him = (text) => named(person).test(text) || (kind.test(text) && !alike.some((other) => named(other).test(text) || score(other, text) >= score(person, text)));
+    const pronoun = { girl: '|she|her', boy: '|he|him' };
+    const others = (text) => VIEWER.test(text) || company.some((other) => named(other).test(text) || (kindIn(other) !== kindIn(person) && new RegExp(`\\b(?:${MAN[kindIn(other)]}${pronoun[kindIn(other)] || ''})\\b`, 'i').test(text)) || (alike.includes(other) && kind.test(text) && !him(text)));
+    return { him, others };
+  };
+  const cutFrom = (text, { him, others }) => text.split(/(?<=[.!?])\s+/).map((line) => {
+    if (!him(line)) return line;
+    if (!others(line)) return '';
+    const parts = line.replace(/[.!?]+$/, '').split(/(,?\s+(?=(?:while|whereas|as|and|with|but|where)\b)|,\s+)/);
+    let kept = '';
+    let cutting = false;
+    for (let i = 0; i < parts.length; i += 2) {
+      const part = parts[i];
+      if (him(part) && !others(part)) { cutting = true; continue; }
+      // What follows him is still about him, until somebody else comes up.
+      if (cutting && !others(part)) continue;
+      let piece = cutting ? part.replace(/^(?:\w+ly )?(?:\w+ing|looks?|talks?)(?: (?:at|to|with|for|over))? (?=(?:an?|the|another) )/i, '') : part; // whoever was watching him has gone
+      cutting = false;
+      // "Watching a man make coffee" and "beside a man": from there on, it's him.
+      if (him(part)) {
+        const at = [...part.matchAll(new RegExp(`\\s(?:\\w+ing(?: (?:at|to|with|for))?|watch\\w*|looks? at|talks? to|with|beside|next to|at|near|behind|from|towards?|to|and|in front of)\\s+(?:an?|the|another)\\s+(?:[\\w-]+\\s+){0,4}?(?:${MAN.boy}|${MAN.girl}|${MAN.other})\\b`, 'gi'))].find((found) => him(part.slice(found.index)) && !others(part.slice(found.index)));
+        if (!at) continue;
+        piece = part.slice(0, at.index); 
+        cutting = true;
+      }
+      kept += (kept && i ? parts[i - 1] : '') + piece;
+    }
+    kept = kept.trim().replace(/^(?:while|whereas|as|and|with|but|where)\s+/i, '').replace(/[,\s]+$/, '');
+    return kept.split(/\s+/).length > 2 ? `${kept[0].toUpperCase()}${kept.slice(1)}.` : '';
+  }).filter(Boolean).join(' ');
+  const countPeople = () => {
+    draft.tags = draft.tags.filter((tag) => !/^(?:\d\+?(?:girl|boy|other)s?|multiple (?:girls|boys|others)|solo)$/.test(tag));
+    const kinds = ['girl', 'boy', 'other'].map((kind) => [kind, draft.people.filter((person) => person.tags.includes(kind)).length]).filter(([, count]) => count);
+    draft.tags.unshift(...kinds.map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 && !(draft.contact && draft.view === 'pov') ? ['solo'] : []));
+  };
+  // The sentence without whoever is out, from the whole one. Words he has changed by hand are only cut, never written over.
+  const resayPeople = (change) => {
+    const before = draft.fullSummary;
+    const untouched = [before, ...['pov', 'out', 'with'].map((view) => summaryFor(view, before))].includes(summaryBox.value);
+    change();
+    draft.fullSummary = draft.gone.reduce((text, item) => cutFrom(text, item.about), draft.wholeSummary);
+    if (untouched) summaryBox.value = draft.view === 'in' ? draft.fullSummary : summaryFor(draft.view, draft.fullSummary);
+    return untouched;
+  };
+  // The shot that's showing, worked out again. One he has typed himself stays.
+  const sameShot = (typed) => {
+    if (framing() === 'off' || typed || !shotsFor(draft.view).length || framing() !== 'scene') return;
+    draft.shotAt -= 1;
+    nextShot();
+  };
+  // Taking someone out by hand lasts for the passage, so Draft again doesn't bring them straight back.
+  let outByHand = { text: '', names: new Set() };
+  const handOut = () => (chosen && outByHand.text === chosen.text ? outByHand.names : new Set());
+  const keepOutOfIt = (name, out) => {
+    if (!chosen) return;
+    outByHand = { text: chosen.text, names: new Set(handOut()) };
+    outByHand.names[out ? 'add' : 'delete'](name);
+  };
+  const notInPicture = () => {
+    const names = [...handOut()];
+    return names.length ? [`Leave these people out of the picture altogether, as if the camera can't see them: ${names.join(', ')}. Don't count them in the people tags, don't write a Character line for them, and don't mention them or what they're using in the Tags, Details, Summary or Shot lines.`] : [];
+  };
+  const leaveOut = (person) => {
+    const company = [...draft.people.filter((other) => other !== person), ...(draft.view === 'with' && draft.me && !draft.people.includes(draft.me) ? [draft.me] : [])];
+    if (!company.some((other) => !other.shadow)) return;
+    const about = wordsAbout(person, company);
+    const typed = shotBox.value !== draft.shotText;
+    const theirs = person.tags.join(', ').toLowerCase();
+    const has = (tags, tag) => new RegExp(`\\b${asPattern(tag)}\\b`, 'i').test(tags);
+    draft.wholeSummary = draft.wholeSummary || draft.fullSummary;
+    draft.gone = draft.gone || [];
+    const start = [draft, ...draft.people].map((group) => [group, group.tags]);
+    const item = { person, about, at: draft.people.indexOf(person), tags: [], faint: [], shots: [] };
+    draft.people = draft.people.filter((other) => other !== person);
+    const whole = resayPeople(() => draft.gone.push(item));
+    if (!whole) summaryBox.value = cutFrom(summaryBox.value, about);
+    // What only they were using goes with them. The room stays.
+    const left = `${draft.people.flatMap((other) => other.tags).join(', ')}, ${summaryBox.value}`;
+    const only = (tag) => person.tags.includes(tag) && !draft.people.some((other) => other.tags.includes(tag)) && !(draft.spot || []).includes(tag);
+    item.tags = draft.tags.filter((tag) => !PEOPLE.test(tag) && (about.him(tag) || only(tag) || (!(draft.spot || []).includes(tag) && (PROP.test(tag) || /^(?:desk|monitor|keyboard|stove)$/.test(tag)) && has(theirs, tag) && !has(left, tag))));
+    item.faint = draft.faint.filter((tag) => item.tags.includes(tag));
+    draft.tags = draft.tags.filter((tag) => !item.tags.includes(tag));
+    const alone = !company.some((other) => kindIn(other) === kindIn(person));
+    const ofThem = (shot, tag) => about.him(tag) || (alone && !shot.both && !shot.pov && new RegExp(`^(?:${kindIn(person) === 'girl' ? 'she is|her' : 'he is|him'}) (?:at|in|on|by|\\w+ing|focused)\\b`, 'i').test(tag)) || item.tags.some((own) => PROP.test(own) && tag === own);
+    for (const shot of draft.shots) {
+      const gone = shot.tags.filter((tag) => ofThem(shot, tag));
+      if (gone.length && gone.length < shot.tags.length) { item.shots.push([shot, shot.tags]); shot.tags = shot.tags.filter((tag) => !gone.includes(tag)); }
+    }
+    countPeople();
+    sameShot(typed);
+    item.start = start.map(([group, tags]) => [group, tags, group.tags.join()]);
+  };
+  const putPersonBack = (item) => {
+    const typed = shotBox.value !== draft.shotText;
+    const last = draft.people.findIndex((person) => person.shadow);
+    draft.people.splice(Math.min(item.at, last < 0 ? draft.people.length : last), 0, item.person);
+    const whole = resayPeople(() => { draft.gone = draft.gone.filter((other) => other !== item); });
+    if (!whole) summaryBox.value = `${summaryBox.value.trim()} ${{ boy: 'A man', girl: 'A woman' }[kindIn(item.person)] || 'Somebody else'} is there too.`.trim();
+    for (const tag of item.tags) addTag(draft, tag);
+    // Anything not touched since goes back exactly as it was.
+    for (const [group, tags, after] of item.start) if (group !== draft && group.tags.join() === after) group.tags = tags;
+    for (const [shot, tags] of item.shots) shot.tags = tags;
+    countPeople();
+    sameShot(typed);
+  };
+  const showWho = () => {
+    const chip = (text, label, css, action) => {
+      const el = make('button', `${BUTTON}padding:8px 12px;${css}`, text);
+      el.setAttribute('aria-label', label);
+      on(el, 'click', () => { action(); showDraft(); });
+      return el;
+    };
+    const dashed = `border:1px dashed ${BUTTON_COLOUR};background:none;color:${BUTTON_COLOUR};`;
+    const others = draft.people.filter((person) => !person.shadow);
+    const gone = draft.gone || [];
+    const mine = draft.view !== 'in' && draft.me;
+    const canLeave = others.length > 1;
+    whoRow.replaceChildren('In the picture:',
+      ...others.map((person) => (canLeave ? chip(`${person.name} ×`, `Take ${person.name} out`, DARK, () => { leaveOut(person); keepOutOfIt(person.name, true); }) : make('span', 'padding:8px 4px;font-weight:600;', person.name))),
+      ...(mine && draft.view === 'with' ? [chip(`${draft.me.name} ×`, `Take ${draft.me.name} out`, DARK, () => switchView('out'))] : []),
+      ...gone.map((item) => chip(`${item.person.name} +`, `Put ${item.person.name} back`, dashed, () => { putPersonBack(item); keepOutOfIt(item.person.name, false); })),
+      // Left out before the draft was written, so there's nothing to put back until it's drafted again.
+      ...[...handOut()].filter((name) => !gone.some((item) => item.person.name === name) && !draft.people.some((person) => person.name === name)).map((name) => chip(`${name} +`, `Put ${name} back`, dashed, () => { keepOutOfIt(name, false); say(`${name} can be in it again. Tap Draft again.`); })),
+      ...(mine && draft.view !== 'with' ? [chip(`${draft.me.name} +`, `Put ${draft.me.name} in`, dashed, () => switchView('with'))] : []));
+  };
   // Greyed out until there's a draft, so a stray tap can't send the raw story.
   const readySend = (busy = false) => {
     sendButton.disabled = busy || !draft;
@@ -1776,7 +1912,7 @@ This one must look clearly different from all of them at a glance, so settle tha
         el.setAttribute('aria-pressed', String(active));
       }
     }
-    if (draft) groups.replaceChildren(...[draft, ...draft.people].flatMap(showGroup));
+    if (draft) { showWho(); groups.replaceChildren(...[draft, ...draft.people].flatMap(showGroup)); }
     showSize();
   };
   const addTag = (group, tag) => { if (tag && !group.tags.includes(tag)) group.tags.push(tag); };
@@ -1821,6 +1957,7 @@ This one must look clearly different from all of them at a glance, so settle tha
     const at = draft.shotAt - (count - shots.length);
     draft.hides = at < 0 ? shots.map((shot) => shot.hides) : [shots[at].hides];
     shotBox.value = at < 0 ? `||${texts.join('|')}||` : texts[at];
+    draft.shotText = shotBox.value;
     shotWhy.textContent = at < 0
       ? `NovelAI picks one of these ${shots.length} for each picture: ${shots.map((shot, i) => shot.why || `shot ${i + 1}`).join('; ')}. Tap Another shot to choose one yourself.`
       : `${shots[at].why ? `Why: ${shots[at].why}. ` : ''}Shot ${at + 1} of ${shots.length}.`;
@@ -1911,7 +2048,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     return { boy: age && age < 18 ? 'boy' : 'man', girl: age && age < 18 ? 'girl' : 'woman' }[me && me.set && me.set.kind] || 'person';
   };
   const summaryFor = (view, text) => (view === 'pov' ? text : view === 'with' ? text.replace(/\b(the) viewer\b/gi, (all, the) => `${the} ${myWord()}`).replace(/\bthe (man|woman)\b[^.!?]*/gi, (part, who) => part.slice(0, 7).concat(part.slice(7).replace(new RegExp(`\\bthe ${who}['’]s\\b`, 'gi'), who.toLowerCase() === 'man' ? 'his' : 'her'))) : withoutViewer(text));
-  const HANDS_ON = /\bviewer(?:['’]s (?:hands?|fingers|arms?)\b|[^.]*\b(?:unbuckl|hold|touch|reach|grab|hand(?:s|ing) |pull|push|carr|catch|lift|help|wip|bandag|strok|pat(?:s|ting)|offer|pass(?:es|ing) |pour|open))/i;
+  const HANDS_ON = /\bviewer(?:['’]s (?:hands?|fingers|arms?)\b|[^.]*\b(?:unbuckl|hold|touch|reach|grab|hand(?:s|ing) |pull|push|carr|catch|lift|help|wip|bandag|strok|massag|rub(?:s|bing)|squeez|pat(?:s|ting)|offer|pass(?:es|ing) |pour|open))|\b(?:massaged|rubbed|held|touched|carried|lifted|helped|stroked|bandaged|tended|squeezed|handed|fed)\b[^.,;]*\bby the viewer\b/i;
   const FACING = /^(?:face-to-face|facing each other)$/;
   // ---- Two people touching are both in the picture ----
   const WHOSE = "(?:another|other|person)(?:['’]s)?";
@@ -2607,6 +2744,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const found = lively(tags);
         if (found.length) return found;
       }
+      // "Focused" is a mood, if not a face. With more than one person there, it's better than one made up.
+      if (drawn.length > 1 && mood && mood.tags.some((tag) => !FLAT.test(tag))) return [];
       return ['raised eyebrow', 'parted lips'];
     };
     for (const person of drawn) {
@@ -2956,7 +3095,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.59 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.60 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
@@ -3601,7 +3740,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const keptOff = new Set();
       // A tie of his that slipped into the last picture shouldn't be handed on.
       for (const person of shown) if (lastOutfits[person.name]) lastOutfits[person.name] = lastOutfits[person.name].filter((tag) => !notTheirs(owners, [], list)(tag, person));
-      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] && !washing(person.name).wet ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...onlyTalkedAbout(), ...newMoment()], matches);
+      const answer = await askModel(token, scene, earlier, cast.filter((person) => person.on && !(view !== 'in' && isMe(person.name))).map((person) => `${person.name}: ${ageOf(person) ? `${ageOf(person)} years old; ` : ''}${describe(person)}${isMe(person.name) ? '' : rightNow(person)}${lastOutfits[person.name] && !washing(person.name).wet ? `; Outfit in the last picture: ${lastOutfits[person.name].join(', ')}` : ''}`).join('\n'), [...viewRules(view), ...onlyTalkedAbout(), ...notInPicture(), ...newMoment()], matches);
       putRight(answer);
       if (answer.place.where && !answer.place.tags.length) {
         const named = [...answer.place.where.matchAll(new RegExp(`\\b(${PLACE_WORD})\\b`, 'gi'))].map((found) => placeNamed(found[1]));
@@ -3987,9 +4126,21 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       applyView(view !== 'auto' ? view : answer.view || (VIEWER.test(answer.summary) ? 'pov' : randomView()));
       shotBox.value = '';
       shotWhy.textContent = '';
-      if (framing() !== 'off') nextShot();
+      // Somebody every one of these shots keeps out of frame isn't in the picture. One tap puts them back.
+      const hidden = [];
+      if (framing() === 'scene' && view !== 'in') for (const person of [...draft.people]) {
+        const shots = shotsFor(draft.view);
+        const named = new RegExp(`^(?:the )?${asPattern(person.name.split(' ')[0])}\\b(?!['’]s)`, 'i');
+        if (person.shadow || handOut().has(person.name) || !shots.length || !shots.every((shot) => shot.hides.some((tag) => named.test(tag)))) continue;
+        const count = draft.people.length;
+        leaveOut(person);
+        if (draft.people.length < count) hidden.push(person.name);
+      }
+      for (const person of [...draft.people]) if (handOut().has(person.name)) leaveOut(person);
+      if (framing() !== 'off') { draft.shotView = ''; nextShot(); }
       say('Here\'s your draft. Change anything you like, then send it.');
       if (keptOff.size) status.textContent += ` Kept off, because it's yours: ${[...keptOff].join(', ')}.`;
+      if (hidden.length) status.textContent += ` Left out, because every shot hides them: ${hidden.join(', ')}. Tap the name to put them back.`;
       status.textContent += clothesWarning();
       showDraft();
       body.scrollTop = 0;
