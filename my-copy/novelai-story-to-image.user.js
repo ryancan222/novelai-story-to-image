@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.52
+// @version      0.7.53
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.52';
+  const VERSION = '0.7.53';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2105,6 +2105,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const poses = new Set(MENU.split('\n').filter((line) => POSES.test(line)).flatMap((line) => line.replace(/^[^:]*:/, '').split(',')).map((tag) => list.exact(tag.trim())).filter(Boolean));
     return (tag) => poses.has(tag) && !TOGETHER.test(tag) && !/\b(?:hands|hug|another\S*|injury|bruise|bandages)\b/.test(tag);
   };
+  const POSTURE = /^(?:sitting|standing|lying|kneeling|squatting|crouching|walking|running)\b/;
   // Things somebody has in their hands or in front of them.
   const PROP = /^(?:laptop|computer|tablet pc|phone|cellphone|smartphone|book|newspaper|magazine|paper|letter|map|notebook|pen|pencil|cup|mug|teacup|glass|drinking glass|wine glass|bottle|plate|bowl|fork|knife|spoon|food|sandwich|cigarette|cigar|gun|handgun|rifle|weapon|sword|bag|briefcase|suitcase|backpack|umbrella|key|keys|camera|guitar|controller|flashlight|towel|tray)$/;
   // Who the draft's own sentences say does a thing, or has it: the player, the other one, or nobody said.
@@ -2115,7 +2116,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const names = (person) => asPattern(person.split(' ')[0]);
     const mine = new RegExp(`^(?:${me}|viewer|${names(meBox.value.trim() || 'the player')})$`, 'i');
     const subject = new RegExp(`\\b(?:${me}|viewer|${they}|${[meBox.value.trim() || 'viewer', ...others].map(names).join('|')})\\b(?!['’]s\\b)`, 'gi');
-    const lines = text.split(/(?<=[.!?;])\s+/);
+    // Nobody is sitting just because it's a sitting room.
+    const lines = text.replace(/\b(?:sitting|living|dining|waiting|changing|dressing|meeting|drawing|standing|walking|swimming|sleeping|shopping|parking) (?=(?:room|lamp|stick|pool|bag|car|cent(?:re|er)|lot|table|area)s?\b)/gi, '').split(/(?<=[.!?;])\s+/);
     return (thing) => {
       const found = new Set();
       for (const line of lines) {
@@ -2147,6 +2149,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       // What only the player is doing isn't handed to the one in the picture.
       if (playersOwn(/^\w+ing\b/.test(name) ? name.split(' ')[0] : name.split(' ').pop())) return false;
       if (drawn.length !== 1) return true;
+      // One pose each: somebody who's standing isn't sitting as well.
+      if (POSTURE.test(name) && drawn[0].tags.some((own) => POSTURE.test(exact(own)))) return false;
       if (!GAZE.test(name) || !drawn[0].tags.some((own) => GAZE.test(own))) drawn[0].tags.push(name);
       return false;
     });
