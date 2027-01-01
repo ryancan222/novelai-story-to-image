@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.58
+// @version      0.7.59
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.58';
+  const VERSION = '0.7.59';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2139,6 +2139,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     });
     return [...new Set(out)];
   };
+  // A picture of two keeps the words that say so, and what it's a close-up of: "close-up on their hands" isn't any old close-up.
+  const OF_TWO = /\b(?:both|two) (?:of them|people|figures|bodies)\b|\bthem both\b|\b(?:the )?couple\b|\btheir (?:\w+ )?(?:hands|bodies|faces|arms|legs|feet|knees|shoulders|backs|fingers|heads|silhouettes)\b|\bbetween them\b|^(?:her|his|hers|the (?:man|woman))\b.*\b(?:him|her|his|hers|the (?:man|woman))\b(?! own\b)/i;
+  const shotOfTwo = (tags, list) => {
+    const subject = tags.flatMap((tag) => {
+      if (list.exact(tag)) return [];
+      const [, on] = tag.match(/\b(?:close-?up|focus(?:ed)?|tight|zoomed in) (?:shot )?(?:on|of) (.+)$/i) || [];
+      return on ? [`focus on ${on}`] : OF_TWO.test(tag) || /^(?:his|hers|her) on (?:his|her)\b/i.test(tag) ? [tag.replace(/^(?:showing|with|framing) /i, '')] : [];
+    });
+    const near = subject.length && tags.some((tag) => /\bclose-?up (?:shot )?(?:on|of)\b/i.test(tag)) ? ['close-up'] : [];
+    const out = shotAsTags(tags, list);
+    return [...new Set([...near, ...out.filter((tag) => !subject.some((words) => words.endsWith(tag)) || list.exact(tag)), ...subject.slice(0, 2)])];
+  };
   const CHIN = /\b(?:facial hair|beard|stubble|goatee|m[ou]+stache|sideburns)$/;
   const FACIAL = /\b(?:eyes?|eyewear|glasses|sunglasses|monocle|lips|lipstick|makeup|mole|freckles|beard|stubble|goatee|m[ou]+stache|sideburns|facial|eyebrows?|eyelashes|nose|mouth|cheeks?|face|teeth|forehead|bangs)\b/;
   const VIEWER = /\bviewer\b/i;
@@ -2944,7 +2956,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.58 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.59 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
@@ -3643,11 +3655,24 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       }
       // The same when its own shots are of the two of them: "both of them small in the frame", "his hand on his knee in the middle ground".
       const TWO = /\b(?:both|two) of (?:them|us)\b|\bthem both\b|\bbetween them\b|\b(?:two|both) (?:people|figures|bodies)\b/i;
-      if (view === 'auto' && answer.view === 'out' && onlyOne.length === 1 && onlyHis && castMember(meBox.value.trim())) {
+      if (view === 'auto' && answer.view !== 'pov' && answer.view !== 'with' && onlyOne.length === 1 && onlyHis && castMember(meBox.value.trim())) {
         const counted = answer.tags.some((tag) => /^(?:2people|couple|1boy|1girl)$/.test(tag) && tag !== { man: '1girl', woman: '1boy' }[myWord()]);
         const placed = (shot) => shot.tags.some((tag) => TWO.test(tag) || new RegExp(`^${hisWord} (?:\\w+ )?(?:hands?|arms?|knees?|legs?|back|shoulders?|body|silhouette|figure)\\b.*\\b(?:ground|frame|side|edge|foreground|background|knee|lap|beside|next to)\\b`, 'i').test(tag));
-        if (counted && myLine && answer.shots.some((shot) => !shot.pov && placed(shot))) answer.view = 'with';
+        // The sentence has a man in it, and there's no other man it could be. Saying "camera" counts for more than that, unless a camera shot has him in it.
+        const told = new RegExp(`\\b${myWord()}\\b`, 'i').test(answer.summary);
+        const inShot = (shot) => shot.tags.some((tag) => /\bboth of them\b/i.test(tag) || new RegExp(`^focus(?:ed)? on ${hisWord} .*\\bon ${hisWord}\\b`, 'i').test(tag)) || (myLine && placed(shot));
+        if (counted && (told || myLine) && (!answer.view ? told : answer.shots.some((shot) => !shot.pov && !shot.both && inShot(shot)))) answer.view = 'with';
       }
+      // "What she sees: his torso and face" isn't through his eyes. It's through hers.
+      if (view !== 'in' && onlyHis && onlyOne.length === 1) {
+        const she = hisWord === 'his' ? 'she' : 'he';
+        const herEyes = (shot) => shot.pov && (new RegExp(`\\b(?:what|as) ${she} sees\\b|\\b${hisWord === 'his' ? 'her' : 'his'} (?:own )?(?:view|eyes|perspective|point of view)\\b`, 'i').test(shot.why) || shot.tags.some((tag) => new RegExp(`^${hisWord} (?:\\w+ )?(?:body|torso|face|chest)\\b(?!.*\\b(?:edge|foreground)\\b)`, 'i').test(tag)));
+        const povs = answer.shots.filter((shot) => shot.pov);
+        if (povs.length && povs.every(herEyes)) { if (view === 'auto' && answer.view !== 'out') answer.view = 'with'; } else answer.shots = answer.shots.filter((shot) => !herEyes(shot));
+      }
+      // "Beside her", when they're at opposite ends of the sofa.
+      const [apart] = answer.now.match(/\b(?:at|on) the (?:other|opposite|far) (?:end|side)(?: of the \w+)?\b/i) || [];
+      if (apart && view !== 'in' && onlyOne.length === 1 && !/\b(?:other|opposite|far) (?:end|side)\b/i.test(answer.summary)) answer.summary = answer.summary.replace(/\b(?:(?:right|close|directly) )?(?:beside|next to) (?:her|him|the viewer|the man|the woman)\b/i, apart.toLowerCase());
       // Two people touching can't be a picture of one of them.
       const contact = view !== 'in' && touching(answer);
       if (view === 'auto' && contact && answer.view !== 'pov') answer.view = 'with';
@@ -3747,7 +3772,16 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       for (const shot of answer.shots.filter((item) => !item.both)) shot.tags = namelessTags(shot.tags, people, list).filter((tag) => view === 'in' || !/over[- ](?:the[- ]|his |her )?shoulder\b/.test(tag) || /looking/.test(tag));
       for (const shot of answer.shots) shot.face = namelessTags(unlabel(shot.face, list), people, list);
       for (const mood of answer.moods) mood.tags = namelessTags(unlabel(mood.tags, list), people, list);
-      for (const shot of answer.shots) shot.tags = shotAsTags(shot.tags, list);
+      for (const shot of answer.shots) shot.tags = shot.both && view !== 'in' ? shotOfTwo(shot.tags, list) : shotAsTags(shot.tags, list);
+      // NovelAI picks one shot for each picture, so a close-up that doesn't say who's in it can lose somebody.
+      const tight = (shot) => shot.both && shot.tags.some((tag) => /^(?:(?:extreme )?close-?up|portrait|head and shoulders)$/.test(tag)) && !shot.tags.some((tag) => OF_TWO.test(tag));
+      if (view !== 'in') {
+        if (answer.shots.some((shot) => shot.both && !tight(shot))) answer.shots = answer.shots.filter((shot) => !tight(shot));
+        for (const shot of answer.shots.filter((item) => item.both)) {
+          if (tight(shot)) shot.tags = ['upper body', ...shot.tags.filter((tag) => !/^(?:(?:extreme )?close-?up|portrait|head and shoulders)$/.test(tag))];
+          if (!shot.tags.some((tag) => OF_TWO.test(tag))) shot.tags.push('both of them in the frame');
+        }
+      }
       for (const person of people) person.tags = namelessTags(person.tags, people, list);
       // Anything the sentence says that no tag covers gets its tag.
       const said = new Set([...answer.tags, ...answer.details, ...people.flatMap((person) => person.tags)].map((tag) => list.exact(tag) || tag));
