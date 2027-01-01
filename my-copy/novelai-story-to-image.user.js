@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.51
+// @version      0.7.52
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.51';
+  const VERSION = '0.7.52';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -2105,7 +2105,36 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     const poses = new Set(MENU.split('\n').filter((line) => POSES.test(line)).flatMap((line) => line.replace(/^[^:]*:/, '').split(',')).map((tag) => list.exact(tag.trim())).filter(Boolean));
     return (tag) => poses.has(tag) && !TOGETHER.test(tag) && !/\b(?:hands|hug|another\S*|injury|bruise|bandages)\b/.test(tag);
   };
-  const giveOwners = (answer, drawn, list, text) => {
+  // Things somebody has in their hands or in front of them.
+  const PROP = /^(?:laptop|computer|tablet pc|phone|cellphone|smartphone|book|newspaper|magazine|paper|letter|map|notebook|pen|pencil|cup|mug|teacup|glass|drinking glass|wine glass|bottle|plate|bowl|fork|knife|spoon|food|sandwich|cigarette|cigar|gun|handgun|rifle|weapon|sword|bag|briefcase|suitcase|backpack|umbrella|key|keys|camera|guitar|controller|flashlight|towel|tray)$/;
+  // Who the draft's own sentences say does a thing, or has it: the player, the other one, or nobody said.
+  // Only for two people who can be told apart by he and she.
+  const doersIn = (text, others) => {
+    const word = myWord();
+    const [me, they] = word === 'man' ? ['he|man|boy', 'she|woman|girl'] : ['she|woman|girl', 'he|man|boy'];
+    const names = (person) => asPattern(person.split(' ')[0]);
+    const mine = new RegExp(`^(?:${me}|viewer|${names(meBox.value.trim() || 'the player')})$`, 'i');
+    const subject = new RegExp(`\\b(?:${me}|viewer|${they}|${[meBox.value.trim() || 'viewer', ...others].map(names).join('|')})\\b(?!['’]s\\b)`, 'gi');
+    const lines = text.split(/(?<=[.!?;])\s+/);
+    return (thing) => {
+      const found = new Set();
+      for (const line of lines) {
+        const who = [...line.matchAll(subject)];
+        for (const said of line.matchAll(/[a-z][a-z-]*/gi)) {
+          if (stem(said[0].toLowerCase()) !== stem(thing)) continue;
+          const before = who.filter(({ index }) => index < said.index);
+          if (!before.length) continue;
+          const near = before[before.length - 1];
+          // "She sits by him, smiling" is about her. "By him, who is smiling" isn't.
+          const between = line.slice(near.index + near[0].length, said.index);
+          const doer = /,\s*(?:\w+ly )?(?:\w+ing\b[^,]*)?$/.test(between) ? before[0] : near;
+          found.add(mine.test(doer[0]) ? 'mine' : 'theirs');
+        }
+      }
+      return found.has('mine') && !found.has('theirs');
+    };
+  };
+  const giveOwners = (answer, drawn, list, text, playersOwn = () => false) => {
     const isAction = actionsIn(list);
     const exact = (tag) => list.exact(tag) || tag;
     for (const person of drawn) person.tags = person.tags.filter((tag) => !(EFFECT.test(exact(tag)) && thingDoes(exact(tag), text)));
@@ -2115,6 +2144,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       const name = exact(tag);
       if (!isAction(name) && !GAZE.test(name)) return true;
       if (has(name)) return false;
+      // What only the player is doing isn't handed to the one in the picture.
+      if (playersOwn(/^\w+ing\b/.test(name) ? name.split(' ')[0] : name.split(' ').pop())) return false;
       if (drawn.length !== 1) return true;
       if (!GAZE.test(name) || !drawn[0].tags.some((own) => GAZE.test(own))) drawn[0].tags.push(name);
       return false;
@@ -3306,6 +3337,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       if (view !== 'in' && other && onlyOne.length === 1 && onlyOne[0].tags.includes({ his: 'girl', her: 'boy' }[other[0]])) for (const shot of answer.shots) {
         shot.face = shot.face.filter((tag) => !new RegExp(`^${other[0]}\\s`, 'i').test(tag)).map((tag) => tag.replace(new RegExp(`^${other[1]}\\s+`, 'i'), ''));
       }
+      // "Sitting room" isn't a tag, and "living room" is.
+      const roomTag = (tag) => { const spot = !list.exact(tag) && PLACES.find(({ words }) => words.includes(tag)); return (spot && list.exact(spot.tag)) || tag; };
+      for (const group of [answer, answer.place]) group.tags = [...new Set(group.tags.map(roomTag))];
       // "Wearing flats" is just flats.
       const bare = (tags) => tags.map((tag) => (/^wearing \S/.test(tag) && !list.exact(tag) ? tag.replace(/^wearing (?:an? )?/, '') : tag));
       for (const group of [answer, ...answer.people, ...answer.outfits, ...answer.shots]) group.tags = bare(group.tags);
@@ -3316,6 +3350,28 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const kind = { man: 'boy', woman: 'girl' }[myWord()];
         const alike = answer.people.some((person) => !isMe(person.name) && person.tags.includes(kind));
         if (kind && !alike && answer.shots.some((shot) => !shot.pov && !shot.both && shot.tags.some((tag) => mine.test(tag) && !/^(?:looking|facing|watching|gazing|glancing)\b/.test(tag)))) answer.view = 'with';
+      }
+      // With the player out of the picture, what's theirs goes too: what they're doing, what only they're using, and the shots aimed at them.
+      let playersOwn = () => false;
+      let props = [];
+      if (view !== 'in' && other && onlyOne.length === 1 && onlyOne[0].tags.includes({ his: 'girl', her: 'boy' }[other[0]])) {
+        playersOwn = doersIn(`${answer.now} ${answer.summary}`, [onlyOne[0].name]);
+        const self = `(?:${other[0] === 'his' ? 'his|him' : 'her'}|(?:the )?${myWord()}(?:['’]s)?|${asPattern((meBox.value.trim() || 'the player').split(' ')[0])}(?:['’]s)?)`;
+        const aimed = new RegExp(`\\b(?:close-?up|shot|focus(?:ed)?|portrait|framed|tight|zoomed)\\b[^,]*\\b(?:on|of|in on)\\b[^,]*\\b${self}\\b`, 'i');
+        const about = new RegExp(`^${self}\\b(?!.*\\b${other[1] === 'her' ? 'her' : 'his|him'}\\b)`, 'i');
+        const good = answer.shots.filter((shot) => shot.both || !shot.tags.some((tag) => aimed.test(tag)));
+        // One of each kind always stays, or there'd be nothing to pick.
+        answer.shots = answer.shots.filter((shot) => good.includes(shot) || !good.some((kept) => kept.pov === shot.pov && kept.both === shot.both));
+        for (const shot of answer.shots) if (!shot.both) shot.tags = shot.tags.filter((tag) => !about.test(tag));
+        if (answer.view === 'out') {
+          const theirs = (tag) => onlyOne[0].tags.some((own) => own.includes(tag));
+          props = answer.tags.filter((tag) => PROP.test(tag) && !theirs(tag) && !answer.place.tags.includes(tag) && playersOwn(tag));
+          for (const shot of answer.shots) {
+            if (shot.both) shot.tags.push(...props.filter((tag) => !shot.tags.some((own) => own.includes(tag)) && !shot.hides.some((own) => own.includes(tag))));
+            else if (!shot.pov) shot.tags = shot.tags.filter((tag) => !props.some((prop) => new RegExp(`\\b${prop}\\b`).test(tag)));
+          }
+          answer.tags = answer.tags.filter((tag) => !props.includes(tag));
+        }
       }
       if (run === draftRun) say('Checking the tags...');
       if (run !== draftRun) return;
@@ -3453,14 +3509,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
           return new Set(own).size === 1 && own[0] !== hue.toLowerCase() && KINDS.some((garment) => garment.test(head)) && theirs.test(who) ? `${own[0]} ${head}` : all;
         });
       }
-      const missed = tagsInside(answer.summary, list).filter((tag) => !isAction(tag) && !playerDoes(tag) && !EFFECT.test(tag) && !said.has(tag) && !FRAMING.test(tag) && !SOUR.test(tag) && !FACE.test(tag) && !GAZE.test(tag)).slice(0, 8);
+      const missed = tagsInside(answer.summary, list).filter((tag) => !isAction(tag) && !playerDoes(tag) && !props.includes(tag) && !EFFECT.test(tag) && !said.has(tag) && !FRAMING.test(tag) && !SOUR.test(tag) && !FACE.test(tag) && !GAZE.test(tag)).slice(0, 8);
       answer.tags.push(...missed);
       if (view !== 'in') {
         const mine = playersPose(answer.summary, others, list);
         answer.tags = answer.tags.filter((tag) => !mine(list.exact(tag) || tag));
       }
       stalePoses(answer, scene, list);
-      giveOwners(answer, drawnPeople, list, told);
+      giveOwners(answer, drawnPeople, list, told, playersOwn);
       giveFaces(answer, drawnPeople, list);
       for (const set of [...answer.outfits]) set.tags = namelessTags(set.tags, people, list);
       for (const set of answer.states) for (const item of set.items) if (item[1] !== 'off') item[1] = namelessTags([item[1]], people, list)[0] || item[0];
