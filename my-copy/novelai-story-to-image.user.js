@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.56
+// @version      0.7.57
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.56';
+  const VERSION = '0.7.57';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1918,6 +1918,49 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const TOUCH_TAG = new RegExp(`^(?:(?:mutual |group |imminent )?hug(?: from behind)?|(?:incoming )?kiss|(?:cheek|forehead|hand|neck|french|imminent) kiss|kissing(?: \\w+)?|holding hands|interlocked fingers|cuddling|spooning|snuggling|embrac(?:e|ing)|arms? (?:around|over) (?:\\w+['’]s )?(?:neck|waist|shoulders?|back)|arms? around ${WHOSE}|locked arms|arm in arm|carrying person|princess carry|piggyback|shoulder carry|sitting on (?:lap|person)|lap pillow|dancing together|slow dancing|headlock|wrestling|head on ${WHOSE} (?:shoulder|chest|lap)|heads together|leaning on person|hands? on ${WHOSE} [\\w ]+|(?:holding|grabbing|touching) ${WHOSE} [\\w ]+)$`);
   const TOUCHES = /\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing)|cuddl\w*|snuggl\w*|kiss(?:es|ed|ing)?|hold(?:s|ing)? hands|hand in hand|arm in arm|arms? (?:\w+ )?(?:a?round|over|about) (?!(?:her|his|their) own\b)(?:[\w'’]+ )?(?:neck|waist|shoulders?|back|him|her|them|viewer)|danc(?:es|ing) (?:together|with)|lean(?:s|ing) (?:on|against|into) (?:him|her|them|the viewer|the man|the woman)|(?:carr(?:ies|ying)|wrestl(?:es|ing)|tackl(?:es|ing)|grappl(?:es|ing)) (?:with )?(?:him|her|them|the viewer|the man|the woman|a man|a woman))\b/i;
   const UNTOUCHED = /\b(?:about to|after|before|almost|nearly|earlier|wants? to|hop(?:es|ing) to|let(?:s|ting)? go|no longer|(?:step|pull|draw|mov)\w* (?:back|away)|dream\w*|remember\w*|imagin\w*|thinking|photo\w*|picture of|hug(?:s|ging) (?:her|his|their) (?:own )?(?:knees|legs|chest|pillow|coat|bag|arms))\b/i;
+  // Where the arms go is the story's to say. "Arm hug" is hugging somebody's arm, and the draft writes it for any hug.
+  const HOLD = /^(?:arm hug|waist hug|head hug|hug from behind|arms? around (?:neck|waist|shoulders?|back))$/;
+  const holdInStory = (scene, names) => {
+    const plain = (words) => words.replace(/[^\p{L}]+/gu, ' ').trim().toLowerCase();
+    const drawn = plain(scene);
+    const found = { hugs: false, tags: [], his: false };
+    // The story's own lines say whose turn it is. The scene being drawn doesn't.
+    for (const line of storyNow().split('\n')) {
+      const his = /^\s*~/.test(line);
+      for (const said of line.replace(/"[^"\n]*(?:"|$)|“[^”\n]*(?:”|$)/g, ' ').split(/(?<=[.!?;])\s+/)) {
+        const at = said.search(/\b(?:hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing)|(?:arms?|hands) (?:\w+ )?a?round|cl(?:ung|ings?|inging) to (?:his|her|my) arm)\b/i);
+        if (at < 0 || !drawn.includes(plain(said)) || NOT_YET.test(said.slice(Math.max(0, at - 40), at)) || /\b(?:had(?:n['’]t)? (?:\w+ ){0,2}hugged|(?:never|not) (?:\w+ )?hugged|a hug|own (?:knees|legs|arms|waist)|pillow|cushion)\b/i.test(said) || names.some((name) => new RegExp(`\\b${asPattern(name)}\\b`, 'i').test(said))) continue;
+        const [, arm, part] = said.match(/\b(arms?|hands) (?:\w+ )?a?round (?:\w+(?:['’]s)? )?(neck|waist|shoulders?|back)\b/i) || [];
+        const tags = [...(part ? [`${/^arm$/i.test(arm) ? 'arm' : 'arms'} around ${part.toLowerCase().replace(/s$/, '')}`] : []), ...(/\bfrom behind\b/i.test(said) ? ['hug from behind'] : []), ...(/\b(?:hug\w*|cl(?:ung|ings?|inging) to|(?:arms|hands) (?:\w+ )?a?round) (?:his|her|my|\w+['’]s) (?:\w+ )?arm\b/i.test(said) ? ['arm hug'] : [])];
+        found.hugs = true;
+        if (tags.length) { found.tags = tags; found.his = his !== /\b(?:his|her|he|she) (?:\w+ )?(?:arms?|hands|hug\w*|wrap\w*|put\w*)\b/i.test(said.slice(0, at + 4)); }
+      }
+    }
+    return found;
+  };
+  const rightHold = (answer, text, list) => {
+    const others = answer.people.filter((person) => !isMe(person.name));
+    if (others.length !== 1) return;
+    const first = (name) => name.split(' ')[0];
+    const { hugs, tags, his } = holdInStory(text, cast.map((person) => person.name).filter((name) => !isMe(name) && first(name) !== first(others[0].name)).map(first));
+    if (!hugs) return;
+    const own = tags.map((tag) => list.exact(tag) || list.exact(tag.replace(/^arms/, 'arm')) || tag);
+    const wrong = (tag) => { const name = list.exact(tag) || tag; return HOLD.test(name) && !own.includes(name) && !own.includes(name.replace(/^arm /, 'arms ')); };
+    let swapped = false;
+    for (const group of [answer, ...others, ...answer.shots]) {
+      const kept = group.tags.filter((tag) => !wrong(tag));
+      swapped = swapped || kept.length < group.tags.length;
+      group.tags = kept;
+    }
+    answer.unseen = answer.unseen.filter((tag) => !wrong(tag));
+    const all = () => [answer, ...others].flatMap((group) => group.tags).map((tag) => list.exact(tag) || tag);
+    if (own.length && !his) {
+      others[0].tags = [...others[0].tags.filter((tag) => !/^arms? at (?:own )?sides?$/.test(tag)), ...own.filter((tag) => !all().includes(tag))];
+    } else if (own.length) answer.unseen = [...own, ...answer.unseen.filter((tag) => !own.includes(tag) && !/^arms? at (?:own )?sides?$/.test(tag))];
+    if ((swapped || own.length) && !all().includes('hug')) answer.tags.push('hug');
+    // Mid-hug, nobody has stepped back yet.
+    answer.summary = answer.summary.replace(/\b(?:steps|pulls|draws|moves) (?:back|away) and (?=\w+s\b)/gi, '').split(/(?<=[.!?])\s+/).filter((line) => !/^(?:\w+ ){1,3}(?:steps|pulls|draws|moves) (?:back|away)[.!]$|^(?:\w+ ){1,3}lets go[.!]$/i.test(line)).join(' ');
+  };
   const touching = (answer) => {
     const me = meBox.value.trim();
     const other = answer.people.filter((person) => !isMe(person.name));
@@ -2073,6 +2116,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         const part = words.slice(i, i + size);
         if (part.length < size) continue;
         const tag = list.exact(part.join(' '));
+        // "She steps back" isn't a flight of steps, and "he watches her" isn't a wristwatch.
+        if (tag && size === 1 && /[^s]s$/.test(part[0]) && !/ing$/.test(tag) && (/^(?:she|he|it|who|they|man|woman|girl|boy|viewer)$/.test(words[i - 1] || '') || (/^(?:and|then)$/.test(words[i - 1] || '') && /^(?:back|up|down|at|to|away|him|her|his|the|a|an|over|forward|into|out|off|on|closer|towards?|aside)$/.test(words[i + 1] || '')))) continue;
         if (tag && (commonTags(list).has(tag) || FRAMING.test(tag)) && !(size === 1 && (NOT_FOUND.test(tag) || NOT_FOUND.test(part[0])))) { found.push(tag); i += size - 1; break; }
       }
     }
@@ -2899,7 +2944,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.56 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.57 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
@@ -3544,6 +3589,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       // Two people touching can't be a picture of one of them.
       const contact = view !== 'in' && touching(answer);
       if (view === 'auto' && contact && answer.view !== 'pov') answer.view = 'with';
+      if (contact) rightHold(answer, scene, list);
       // With the player out of the picture, what's theirs goes too: what they're doing, what only they're using, and the shots aimed at them.
       let playersOwn = () => false;
       let props = [];
