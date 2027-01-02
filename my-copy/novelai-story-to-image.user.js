@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.62
+// @version      0.7.63
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.62';
+  const VERSION = '0.7.63';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -347,6 +347,60 @@
     });
   });
 
+  // An answer usually takes 15 to 30 seconds. Now and then one gets stuck, so after that it's asked once more, and
+  // whichever answer comes first is used.
+  const SLOW = 45000;
+  const requestTwice = (options) => new Promise((done, fail) => {
+    const live = new Map();
+    let over = false;
+    const end = (how, value) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      for (const other of live.values()) if (other && other.abort) other.abort();
+      how(value);
+    };
+    const ask = (name) => {
+      live.set(name, null);
+      const asked = request(options);
+      live.set(name, inFlight);
+      inFlight = { abort: () => end(fail, new Error('stopped')) };
+      const back = (how, value, good) => {
+        live.delete(name);
+        if (good || !live.size) end(how, value); // a refusal doesn't count while the other is still on its way
+      };
+      asked.then((reply) => back(done, reply, reply.status >= 200 && reply.status < 300), (error) => back(fail, error, false));
+    };
+    const timer = setTimeout(() => { clock({ askedTwice: true }); ask('second'); }, SLOW);
+    ask('first');
+  });
+
+  // ---- How long each step took ----
+  // Times only, none of the story, so a test report can show where a slow picture got stuck.
+  let timing = null;
+  const clock = (what) => {
+    if (!timing) return;
+    Object.assign(timing, what);
+    store('times', [...listed12('times').filter((item) => item.started !== timing.started), timing].slice(-12));
+  };
+  const listed12 = (key) => { const list = load(key, []); return Array.isArray(list) ? list : []; };
+  const clockImage = (id, what) => {
+    const list = listed12('imageTimes');
+    const now = list.find((item) => item.id === id) || { id };
+    store('imageTimes', [...list.filter((item) => item.id !== id), { ...now, ...what }].slice(-12));
+  };
+  const timesNow = () => {
+    const images = listed12('imageTimes');
+    const gap = (from, to) => (from && to ? Math.round((to - from) / 100) / 10 : null);
+    return listed12('times').map((item) => {
+      const image = images.find((other) => other.id === item.id) || {};
+      return {
+        at: new Date(item.started).toISOString(), byItself: !!item.auto, goes: item.goes || 1, quietNeeded: item.quiet, status: item.status || 'no answer', askedTwice: !!item.askedTwice, words: item.tokens || null,
+        seconds: { storyStoppedToStart: gap(item.wrote, item.started), startToAsked: gap(item.started, item.asked), askedToAnswer: gap(item.asked, item.answered), answerToSent: gap(item.answered, item.sent), sentToImageTab: gap(item.sent, image.got), imageTabToFilled: gap(image.got, image.filled), filledToGenerate: gap(image.filled, image.tapped), generateToPicture: gap(image.tapped, image.made) },
+      };
+    });
+  };
+
   // Instructions sent to the text model. Editable in the panel (stored in Violentmonkey).
   // Falls back to a minimal prompt if the box is empty.
   const DEFAULT_INSTRUCTION = `You turn a scene from a story into a prompt for an anime image generator. Draw the scene as it stands at its very end.
@@ -508,7 +562,8 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     lastAsk = { at: Date.now(), prompt, status: 'no answer', reply: '' };
     let reply;
     try {
-      reply = await request({
+      clock({ asked: Date.now() });
+      reply = await requestTwice({
         method: 'POST',
         url: TEXT_URL,
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -524,9 +579,12 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
       });
     } catch (error) {
       draftLog = error.message;
+      clock({ answered: Date.now(), status: error.message });
       throw new Error(error.message === 'timeout' ? 'NovelAI took too long to answer. Try again.' : 'I couldn\'t reach NovelAI. Check your connection, then try again.');
     }
     lastAsk.status = reply.status;
+    lastAsk.took = Date.now() - lastAsk.at;
+    clock({ answered: Date.now(), status: reply.status, tokens: +((/"completion_tokens":\s*(\d+)/.exec(reply.responseText) || [])[1] || 0) });
     lastAsk.reply = reply.responseText;
     draftLog = `status ${reply.status}, answer ${reply.responseText.length} characters`;
     if (reply.status < 200 || reply.status > 299) {
@@ -871,7 +929,9 @@ Effects: lens flare, light rays, shadow, reflection, light particles, speed line
     const undone = seenText.startsWith(text);
     const appended = text.startsWith(seenText);
     const hisTurn = !typed && appended && endsOnHisTurn(text);
-    if (!typed && !tidied) turnLanded = appended && grew > MAX_TYPED && now - sentAt < 800;
+    // In a story where his turns are marked, words without a mark are NovelAI's, even if he tapped the page as they landed.
+    const unmarked = /^\s*~\s*\S/m.test(seenText) && !/^\s*[~>]\s*\S/m.test(text.slice(seenText.length));
+    if (!typed && !tidied) turnLanded = appended && grew > MAX_TYPED && now - sentAt < 800 && !unmarked;
     seenText = text;
     if (!typed && !tidied) writtenAt = now;
     // A retry can come out shorter than what it replaced, so only a plain undo doesn't count.
@@ -2134,7 +2194,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     if (myWords().length) rules.push(`Never use any of these, in any line: ${myWords().join(', ')}.`);
     if (framing() !== 'off') rules.push('Leave camera angle and framing tags out of the Tags, Summary and Character lines, because they are chosen separately.');
     if (framing() === 'scene') {
-      const kinds = view === 'in' ? 'three lines, all Shot camera' : view === 'auto' ? 'seven lines: three of the kind you pick on the View line, and two of each other kind out of Shot pov, Shot camera and Shot together' : view === 'with' ? 'six lines, three Shot together and three Shot camera' : 'six lines, three Shot camera and three Shot pov, whichever view you pick';
+      const kinds = view === 'in' ? 'three lines, all Shot camera' : view === 'auto' ? 'five lines: three of the kind you pick on the View line, and one of each other kind out of Shot pov, Shot camera and Shot together' : view === 'with' ? 'four lines, three Shot together and one Shot camera' : view === 'pov' ? 'four lines, three Shot pov and one Shot camera' : 'four lines, three Shot camera and one Shot pov';
       rules.push(`${DIRECTOR}\nWrite ${kinds}.${view === 'in' ? '' : ' In Shot pov, the camera is the player\'s own eyes, so people are near enough to deal with and never seen in a very wide shot.'}${lastFraming ? ` The last picture was framed: ${lastFraming}. Choose something different unless this moment truly calls for the same.` : ''}`);
     }
     return rules;
@@ -3216,7 +3276,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.62 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.63 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
@@ -3816,7 +3876,8 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   });
 
   // One press, or one finished passage when that setting is on, sends one request.
-  const makeDraft = async () => {
+  const makeDraft = async (how) => {
+    const byItself = how === true; // a click passes its event here
     const token = load('token', '');
     const scene = sceneBox.value.trim();
     if (!token) {
@@ -3831,6 +3892,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     clearDraft();
     checkStory();
     draftedAt = Date.now();
+    timing = { started: draftedAt, wrote: writtenAt, quiet: byItself ? settleTime() / 1000 : null, auto: byItself, goes: byItself && triedFor === passageNow() ? tries + 1 : 1 };
     draftedText = seenText;
     draftedPassage = passageNow();
     draftedLength = storyNow().length;
@@ -4358,7 +4420,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     autoDue = false;
     readyFor = passage;
     readyAt = Date.now();
-    const drafting = makeDraft();
+    const drafting = makeDraft(true);
     showOpener();
     await drafting;
     showOpener();
@@ -4400,13 +4462,13 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       return;
     }
     if (busyDrafting() || autoDue || readyFor !== passage) return; // something newer took over
-    // It failed. Two more goes, then say so, instead of leaving him waiting for nothing.
+    // It failed. Four more goes, soon and then further apart, then say so, instead of leaving him waiting for nothing.
     tries = triedFor === passage ? tries + 1 : 1;
     triedFor = passage;
     autoNote = `failed ${tries} times`;
-    if (tries < 3 && !/token|subscription/i.test(status.textContent)) {
+    if (tries < 5 && !/token|subscription/i.test(status.textContent)) {
       autoDue = true;
-      retryAt = Date.now() + tries * 8000;
+      retryAt = Date.now() + tries * 3000;
     } else if (sheet.style.display === 'none') showNotice(`The picture didn't draft by itself. ${status.textContent}`);
   };
   let readyAt = 0;
@@ -4667,6 +4729,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         peopleRead: cast,
         settings: settingsNow(),
         savedOutfits: load(outfitKey(), {}), savedOutfitsAt: load(outfitAtKey(), {}), ages: load(ageKey(), {}), shownBefore: shownBefore(),
+        times: timesNow(),
         model: lastAsk, draft,
         promptNow: draft ? { ...boxes(), text: promptText(), check: lorebookCheck() } : null,
         lastSent,
@@ -4749,9 +4812,10 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     lastSent = { at: Date.now(), ...boxes(), text: promptText() };
     store('sending', { id, auto, style: styleText(), ...boxes(), text: promptText(), at: Date.now() });
     say('Looking for your image tab...');
-    await wait(1000);
+    clock({ sent: lastSent.at, id });
     // Only an old tab has answered so far. An up-to-date one in the background can be slower.
     const readyTab = () => { const tab = load('ready', null); return tab && tab.id === id ? tab : null; };
+    for (let i = 0; i < 10 && !readyTab(); i += 1) await wait(100);
     for (let i = 0; i < 6 && !readyTab() && (load('seen', '') || {}).old && load('seen', '').id === id; i += 1) await wait(250);
     // A tab in the background, or busy with a picture, can take a few seconds to say so. Only a long silence means there isn't one.
     const heardBack = () => { const seen = load('seen', ''); return readyTab() || (seen && seen.id === id ? seen : null) || (seen === id ? seen : null); };
@@ -5111,6 +5175,14 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
   const costOf = (el) => +((el.textContent.replace(/generate\s*\d*\s*images?/i, '').match(/\d+/) || [0])[0]);
   const tapped = new Set(); // one tap for each prompt sent, never a second
   let generatedAt = 0;
+  // Generate goes dim while a picture is being made, and comes back when it's done.
+  const timePicture = async (id) => {
+    const dim = () => { const button = generateButton(); return !button || !isReady(button); };
+    for (let i = 0; i < 12 && !dim(); i += 1) await wait(250);
+    if (!dim()) return;
+    for (let i = 0; i < 360 && dim(); i += 1) await wait(500);
+    if (!dim()) clockImage(id, { made: Date.now() });
+  };
   const generate = async (id, done, paid, auto) => {
     if (tapped.has(id)) return;
     const el = await until(() => { const button = generateButton(); return button && isReady(button) && button; }, 45000);
@@ -5132,7 +5204,9 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     tapped.add(id);
     generatedAt = Date.now();
+    clockImage(id, { tapped: generatedAt });
     el.click();
+    timePicture(id);
     showWhisper(WORKING_WORDS, 2500);
   };
 
@@ -5180,6 +5254,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       }
     }
     doneWriting();
+    if (id) clockImage(id, { filled: Date.now() });
     const done = `Your prompt is in${people.length ? `, with ${people.length} character ${people.length > 1 ? 'boxes' : 'box'}` : ''}${style ? ' and your art style' : ''}.`;
     if (id && (auto || load('generate', true))) {
       await wait(600); // lets the page take in the last box
@@ -5227,6 +5302,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       store('sending', null);
       store('pending', null);
       store('left', null);
+      if (pending.id) clockImage(pending.id, { got: Date.now() });
       if (pending === handed || (load('seen', '') || {}).id !== pending.id) store('seen', { id: pending.id, version: VERSION });
       for (let i = 0; i < 40 && !promptEditor(); i += 1) {
         if (i % 4 === 2) await openPanel();
