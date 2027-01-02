@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NovelAI story to image
 // @namespace    ryan-story-to-image
-// @version      0.7.61
+// @version      0.7.62
 // @description  Your own copy of NovelAI story to image, to read and change. It never updates itself.
 // @match        https://novelai.net/*
 // @homepageURL  https://github.com/ryancan222/novelai-story-to-image
@@ -34,7 +34,7 @@
 
   // ---- Settings and page selectors ----
   const MY_COPY = true; // true in a copy for tinkering with, which never updates itself
-  const VERSION = '0.7.61';
+  const VERSION = '0.7.62';
   const EDITOR = '.ProseMirror[contenteditable="true"]';
   const IMAGE_URL = 'https://novelai.net/image';
   const HOST_ID = 'story-to-image';
@@ -1950,35 +1950,64 @@ This one must look clearly different from all of them at a glance, so settle tha
   ].map((text) => new RegExp(text, 'gi'));
   const TOUCHED_TAG = new RegExp(`^(?:(${ANY_PART}) (?:massage|rub)|hands? on (?:another's |her |his )?(${ANY_PART})|(?:holding|grabbing|touching|massaging|rubbing) (?:another's |her |his )(${ANY_PART}))$`);
   const zoneOf = (word) => (TOUCHED.find(([, words]) => new RegExp(`^(?:${words})$`, 'i').test(word)) || [0])[0];
-  // Who is touching what, as far as this view goes: what the viewer's hands are on, or what one person drawn does to another.
+  // Part of somebody resting on somebody, with no hands in it: feet in a lap, a head on a shoulder.
+  const RESTS = new RegExp(`\\b(${OF_WHOM}) (?:(?!hands? )[\\w-]+ ){0,2}?(${ANY_PART}) (?:(?!(?:and|while|as|with|hands?) )[\\w'’]+ ){0,4}?(in|on|across|over|against|into|onto) (${OF_WHOM}) (?:\\w+ )?(lap|knees?|thighs?|legs?|chest|shoulders?|arms?|back|stomach)\\b`, 'gi');
+  const REST_TAG = /^(feet|foot|legs?|head) (on|in|across) (?:another's |person's |his |her )?(lap|shoulder|chest)$/;
+  const LAP = /^(?:lap|knees?|thighs?|legs?)$/i;
+  const ofViewer = (whose) => /viewer/i.test(whose);
+  // Who is touching what, as far as this view goes: the viewer and somebody, or one person drawn and another.
+  // The sentence has the last word, then what the draft said is happening now. Tags gather up everything that went on
+  // in the passage, so they only count when neither of those says, and the player is down as doing it.
   const touchIn = (view) => {
-    const pov = view !== 'with' && HANDS_ON.test(draft.fullSummary);
-    if (!pov && view === 'pov') return null;
-    const found = [];
-    for (const line of draft.fullSummary.split(/(?<=[.!?])\s+/)) {
-      if (pov || view === 'with' ? !(HANDS_ON.test(line) || (view === 'with' && VIEWER.test(line))) : !(/\b(?:man|boy|he|his|him)\b/i.test(line) && /\b(?:woman|girl|she|her)\b/i.test(line))) continue;
-      for (const test of TOUCHED_IN) for (const [all, whose, part] of line.matchAll(test)) {
-        // "In the viewer's hands" says whose hands they are, not what they're on.
-        if (/viewer/i.test(whose) && /^(?:hands?|fingers?|arms?)$/i.test(part)) continue;
-        if (/\bhands?$/i.test(all) && /\bin (?:her|his|their) hands?$/i.test(all)) continue;
-        found.push({ zone: /viewer/i.test(whose) ? 2 : zoneOf(part), part: part.toLowerCase(), whose: /viewer/i.test(whose) ? '' : whose.toLowerCase() });
-      }
-    }
-    const tagged = [...draft.tags, ...draft.people.flatMap((person) => person.tags), ...(draft.touch || []).flatMap(([, tags]) => tags)].map((tag) => tag.match(TOUCHED_TAG)).filter(Boolean).map((match) => match[1] || match[2] || match[3]);
-    if (!found.length && (pov || draft.people.length > 1)) found.push(...tagged.map((part) => ({ zone: zoneOf(part), part, whose: '' })));
-    // The one farthest from the face decides it, because that's the one a close shot loses.
-    const most = found.sort((a, b) => b.zone - a.zone)[0];
-    return most || (pov ? { zone: 2, part: '', whose: '' } : null);
+    const drawn = draft.people.filter((person) => !person.shadow && !isMe(person.name));
+    const has = (kind) => drawn.some((person) => person.tags.includes(kind));
+    const lines = (text) => (text || '').split(/(?<=[.!?])\s+/).filter((line) => text === draft.fullSummary || !UNTOUCHED.test(line));
+    const mixed = (line) => /\b(?:man|boy|he|his|him)\b/i.test(line) && /\b(?:woman|girl|she|her)\b/i.test(line);
+    // "His head in his hands" is his own head.
+    const theirs = (whose) => ofViewer(whose) || view === 'with' || !/^(?:her|his)$/i.test(whose) || has(/^her$/i.test(whose) ? 'girl' : 'boy');
+    const most = (found) => found.sort((a, b) => b.zone - a.zone)[0]; // the part farthest from the face is the one a close shot loses
+    const handsIn = (text, test) => most(lines(text).filter(test).flatMap((line) => TOUCHED_IN.flatMap((look) => [...line.matchAll(look)].flatMap(([all, whose, part]) => {
+      // "In the viewer's hands" says whose hands they are, not what they're on.
+      if (!theirs(whose) || (ofViewer(whose) && /^(?:hands?|fingers?|arms?)$/i.test(part)) || (/\bhands?$/i.test(all) && /\bin (?:her|his|their) hands?$/i.test(all))) return [];
+      return [{ hands: true, zone: ofViewer(whose) ? 2 : zoneOf(part), part: part.toLowerCase(), whose: ofViewer(whose) ? '' : whose.toLowerCase() }];
+    }))));
+    const restIn = (text, viewer) => most(lines(text).flatMap((line) => [...line.matchAll(RESTS)].flatMap(([, whose, part, how, other, where]) => {
+      if (ofViewer(whose) || !theirs(whose) || ofViewer(other) !== viewer || (!viewer && whose.toLowerCase() === other.toLowerCase())) return [];
+      return [{ rest: true, zone: zoneOf(part) === 3 && LAP.test(where) ? 4 : zoneOf(part), part: part.toLowerCase(), whose: whose.toLowerCase(), how: how.toLowerCase(), where: where.toLowerCase() }];
+    })));
+    const tags = [...draft.tags, ...drawn.flatMap((person) => person.tags), ...(draft.touch || []).flatMap(([, gone]) => gone)];
+    const tagged = tags.map((tag) => tag.match(TOUCHED_TAG)).filter(Boolean).map((match) => match[1] || match[2] || match[3]).map((part) => ({ hands: true, zone: zoneOf(part), part, whose: '' }));
+    const byViewer = (line) => HANDS_ON.test(line) || (view === 'with' && VIEWER.test(line));
+    const said = HANDS_ON.test(draft.fullSummary);
+    const deeds = [draft.me, ...draft.people.filter((person) => isMe(person.name))].filter(Boolean).flatMap((person) => person.tags);
+    const didIt = (touch) => deeds.some((deed) => new RegExp(`^(?:hands? on|${TOUCHING}) (?:[\\w'’]+ ){0,3}?(?:${TOUCHED.find(([zone]) => zone === touch.zone)[1]})$`, 'i').test(deed) || (deed.match(TOUCHED_TAG) || []).slice(1).some((part) => part && zoneOf(part) === touch.zone));
+    const resting = tags.map((tag) => tag.match(REST_TAG)).filter(Boolean).map(([, part, how, where]) => ({ rest: true, zone: LAP.test(where) && zoneOf(part) > 2 ? 4 : zoneOf(part), part, whose: '', how: part === 'head' ? how : 'in', where }));
+    const unsaid = (touch) => touch && { ...touch, unsaid: true };
+    const found = handsIn(draft.fullSummary, byViewer) || unsaid(handsIn(draft.settled, (line) => HANDS_ON.test(line))) || restIn(draft.fullSummary, true) || unsaid(restIn(draft.settled, true))
+      || (said ? most(tagged) || { hands: true, zone: 2, part: '', whose: '' } : unsaid(most(tagged.filter(didIt))) || unsaid(most(resting.filter(() => view === 'pov' && drawn.length === 1))));
+    if (found) return { ...found, viewer: true };
+    if (view === 'pov' || drawn.length + (view === 'with' ? 1 : 0) < 2) return null;
+    return handsIn(draft.fullSummary, mixed) || restIn(draft.fullSummary, false) || most(tagged) || null;
   };
   const DISTANCE = /^(?:(?:very |extreme )?(?:wide|long|medium|cowboy) shot|full body|upper body|lower body|portrait|head and shoulders|(?:extreme )?close-?up(?: shot)?)$/;
   const ANGLE = /^(?:from (?:above|below|side|behind|outside|front)|straight-on|dutch angle|three quarter view|profile)$/;
   const TIGHT = /\b(?:close-?up|portrait|head and shoulders)\b/;
   const atTouch = (tags, touch, view, used) => {
-    if (!touch || touch.zone < 2) return tags;
+    // Without him in it there's nothing to make room for.
+    if (!touch || (view === 'out' && touch.viewer)) return tags;
+    const sole = draft.people.length === 1 ? draft.people[0] : null;
+    const whose = (!sole && touch.whose) || (sole ? { girl: 'her', boy: 'his' }[['girl', 'boy'].find((kind) => sole.tags.includes(kind))] || 'their' : 'the');
+    const held = touch.rest ? `${whose} ${touch.part} ${touch.how} the viewer's ${touch.where}` : `${whose} ${touch.part} in the viewer's hands`;
+    // Where the sentence doesn't mention it, the shot does, so the two agree.
+    const before = tags;
+    if (view === 'pov' && touch.unsaid && touch.part && touch.zone < 4) tags = [...tags, held];
+    // A head in his lap is looked down at.
+    if (view === 'pov' && touch.rest && touch.zone === 1 && LAP.test(touch.where)) return [...tags.filter((tag) => DISTANCE.test(tag)).slice(0, 1), 'from above', ...tags.filter((tag) => !DISTANCE.test(tag) && !ANGLE.test(tag))];
+    if (touch.zone < 2) return tags;
     const words = (TOUCHED.find(([zone]) => zone === touch.zone) || [])[1];
     const shows = (tag) => (!!touch.part && new RegExp(`\\b(?:${words})\\b`, 'i').test(tag)) || /\b(?:viewer|his|her|their|pov) ?(?:['’]s )?hands?\b/.test(tag);
     const text = tags.join(', ');
-    const named = tags.some(shows);
+    const named = before.some(shows);
     const list = loadTagList();
     const swap = (to, off = () => false) => [...to, ...tags.filter((tag) => !DISTANCE.test(tag) && !TIGHT.test(tag) && !to.includes(tag) && !off(tag))];
     const child = draft.people.some((person) => ageOf(person) && ageOf(person) < 18);
@@ -1988,15 +2017,13 @@ This one must look clearly different from all of them at a glance, so settle tha
     if (touch.zone === 3) return (TIGHT.test(text) || /\bupper body\b/.test(text)) && !(TIGHT.test(text) && named) ? swap(['cowboy shot'], upClose) : tags;
     if (view !== 'pov' || child) return (TIGHT.test(text) && !named) || /\b(?:upper body|cowboy shot)\b/.test(text) ? swap(view === 'pov' ? ['full body'] : ['full body', 'from side'], (tag) => ANGLE.test(tag)) : tags;
     // Through the eyes of whoever is down at their feet: the foot is nearest, and the face is at the far end.
-    const only = draft.people.length === 1 ? draft.people[0] : null;
-    const whose = (!only && touch.whose) || (only ? { girl: 'her', boy: 'his' }[['girl', 'boy'].find((kind) => only.tags.includes(kind))] || 'their' : 'the');
     const their = /^(?:her|his|their)$/.test(whose) ? whose : 'the';
     const pair = /^(?:foot|ankle|calf|shin|shoe|boot|sock)$/.test(touch.part) ? [`${their} other leg beside it`] : [];
-    const held = `${whose} ${touch.part} in the viewer's hands`;
+    const legs = zoneOf(touch.part) === 3 ? `the rest of ${{ her: 'her', his: 'him' }[their] || 'them'} leading away` : `${their} legs leading away to ${their} face`;
     const ways = {
       whole: ['full body', 'foreshortening', `${held} nearest the viewer`, ...pair, `the rest of ${{ her: 'her', his: 'him' }[their] || 'them'} beyond`, `${their} face farthest away`],
-      face: ['foreshortening', `${held} at the bottom of the frame`, ...pair, `${their} legs leading away to ${their} face`, `${their} face in focus beyond`],
-      hands: ['foreshortening', 'hand focus', 'depth of field', `${held} large in the foreground`, `${their} face small and blurred in the background`],
+      face: ['foreshortening', `${held} at the bottom of the frame`, ...pair, legs, `${their} face in focus beyond`],
+      hands: ['foreshortening', ...(touch.hands ? ['hand focus'] : []), 'depth of field', ...(touch.hands ? [`${held} large in the foreground`, `${their} face small and blurred in the background`] : [`${held} large and slightly blurred in the foreground`, `${their} face in focus behind`])],
     };
     const first = TIGHT.test(text) ? (named ? 'hands' : 'face') : 'whole';
     const way = [first, 'face', 'whole', 'hands'].find((item) => !used.has(item)) || first;
@@ -2220,13 +2247,18 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
       draft.touch.push([group, group.tags.filter((tag) => TOUCH_TAG.test(tag))]);
       group.tags = group.tags.filter((tag) => !TOUCH_TAG.test(tag));
     }
-    const byHand = view === 'out' && HANDS_ON.test(draft.fullSummary) ? touchIn(view) : null;
-    if (byHand && byHand.part) for (const group of [draft, ...draft.people]) {
-      const held = group.tags.filter((tag) => { const match = tag.match(TOUCHED_TAG); return match && zoneOf(match[1] || match[2] || match[3]) === byHand.zone; });
-      draft.touch.push([group, held]);
-      group.tags = group.tags.filter((tag) => !held.includes(tag));
-    }
     const mine = draft.people.filter((person) => isMe(person.name));
+    // What the tags say about a touch has to match it. Hands that have moved on go, and without him in it, so does whatever he was part of.
+    const touch = draft.contact && view === 'out' ? null : touchIn(view);
+    if (touch && touch.viewer && touch.part && view !== 'with') for (const group of [draft, ...draft.people]) {
+      const gone = group.tags.filter((tag) => {
+        const hand = tag.match(TOUCHED_TAG);
+        if (hand) return (view === 'out' || touch.rest) && zoneOf(hand[1] || hand[2] || hand[3]) === touch.zone;
+        return view === 'out' && REST_TAG.test(tag);
+      });
+      draft.touch.push([group, gone]);
+      group.tags = group.tags.filter((tag) => !gone.includes(tag));
+    }
     draft.people = draft.people.filter((person) => !isMe(person.name));
     if (!draft.people.length) {
       // Nobody else is there, so it's a picture of the place.
@@ -2247,7 +2279,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     drop(draft, (tag) => PEOPLE.test(tag) || /^(?:\d\+?|multiple |two |three )(?:people|persons|figures)$/.test(tag) || (!both && draft.people.length === 1 && FACING.test(tag)));
     if (both) draft.people.push(draft.me);
     const kinds = ['girl', 'boy', 'other'].map((kind) => [kind, draft.people.filter((person) => person.tags.includes(kind)).length]);
-    draft.tags.unshift(...kinds.filter(([, count]) => count).map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 && !(draft.contact && view === 'pov') ? ['solo'] : []), ...(view === 'pov' ? ['pov', ...(HANDS_ON.test(draft.fullSummary) ? ['pov hands'] : [])] : []));
+    draft.tags.unshift(...kinds.filter(([, count]) => count).map(([kind, count]) => `${count}${kind}${count > 1 ? 's' : ''}`), ...(draft.people.length === 1 && !(draft.contact && view === 'pov') ? ['solo'] : []), ...(view === 'pov' ? ['pov', ...(HANDS_ON.test(draft.fullSummary) || (touch && touch.hands && touch.viewer) ? ['pov hands'] : [])] : []));
     for (const person of draft.people) {
       if (person.shadow || person.tags.some((tag) => GAZE.test(tag))) continue;
       if (framing() === 'scene' && shotsFor(view).some((shot) => view !== 'pov' || shot.tags.some((tag) => GAZE.test(tag)))) continue;
@@ -3184,7 +3216,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
     }
     return notes.length ? `\nKept as it was, because the story doesn't say it changed: ${notes.join(', ').replace(/ off\b/g, ' (off)')}` : '';
   };
-  // Before 0.7.61 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
+  // Before 0.7.62 a draft could take a garment off for good. Each story is put right once, from the outfits saved with its last pictures.
   const mendOutfits = () => {
     const key = `mended:${storyKey()}`;
     if (!storyNow().trim() || GM_getValue(key, false)) return;
@@ -4147,6 +4179,7 @@ A generator widens or turns the shot to fit in everything it's told about, so fi
         places: answer.places,
         shotAt: 0,
         contact,
+        settled: nameless(answer.now, answer.people, 'the viewer'),
         shotView: '',
         faint: checkTags(answer.details, list).tags,
         people: answer.people.map((person) => applySet(applyOutfit(person, answer.outfits, answer.states))).map(polish),
